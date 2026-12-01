@@ -18,12 +18,14 @@ bool Builtin_Base64(CommandAST* cmd, int* code) {
     }
 
     bool decode = false;
+    bool ignore_garbage = false;
     int wrap = 76;
     const wchar_t* filename = NULL;
 
     for (int i = 1; i < cmd->argc; i++) {
         const wchar_t* arg = cmd->argv[i];
         if (wcscmp(arg, L"-d") == 0 || wcscmp(arg, L"-D") == 0 || wcscmp(arg, L"--decode") == 0) decode = true;
+        else if (wcscmp(arg, L"-i") == 0 || wcscmp(arg, L"--ignore-garbage") == 0) ignore_garbage = true;
         else if (wcscmp(arg, L"-w") == 0 && i + 1 < cmd->argc) wrap = (int)wcstol(cmd->argv[++i], NULL, 10);
         else if (arg[0] != L'-' && !filename) filename = arg;
     }
@@ -48,9 +50,25 @@ bool Builtin_Base64(CommandAST* cmd, int* code) {
         int ch;
         int buf[4];
         int count = 0;
+        bool at_start = true;
         while ((ch = (is_stdin ? getwchar() : fgetc(fp))) != (is_stdin ? WEOF : EOF)) {
+            if (at_start && ch == 0xEF && !is_stdin) {
+                int ch2 = fgetc(fp);
+                int ch3 = (ch2 != EOF) ? fgetc(fp) : EOF;
+                at_start = false;
+                if (ch2 == 0xBB && ch3 == 0xBF) continue;
+                if (ch3 != EOF) ungetc(ch3, fp);
+                if (ch2 != EOF) ungetc(ch2, fp);
+            }
+            at_start = false;
             if (ch == '\r' || ch == '\n' || ch == ' ' || ch == '\t') continue;
-            if (ch < 0 || ch >= 256 || b64_rev[(unsigned char)ch] == -1) continue;
+            if (ch < 0 || ch >= 256 || b64_rev[(unsigned char)ch] == -1) {
+                if (ignore_garbage) continue;
+                fwprintf(stderr, L"base64: invalid input\n");
+                if (!is_stdin) fclose(fp);
+                *code = 1;
+                return true;
+            }
             buf[count++] = ch;
             if (count == 4) {
                 int b0 = b64_rev[(unsigned char)buf[0]];
@@ -234,8 +252,12 @@ bool Builtin_Dos2Unix(bool to_unix, CommandAST* cmd, int* code) {
             ret = 1;
             continue;
         }
-        wchar_t tmp_path[MAX_PATH];
-        swprintf_s(tmp_path, MAX_PATH, L"%ls.tmp", path);
+        wchar_t tmp_path[KSH_PATH_MAX];
+        if (swprintf_s(tmp_path, _countof(tmp_path), L"%ls.tmp", path) < 0) {
+            fclose(in);
+            ret = 1;
+            continue;
+        }
         FILE* out = _wfsopen(tmp_path, L"wb", _SH_DENYNO);
         if (!out) {
             fclose(in);
@@ -258,8 +280,10 @@ bool Builtin_Dos2Unix(bool to_unix, CommandAST* cmd, int* code) {
         fclose(in);
         fclose(out);
 
-        DeleteFileW(path);
-        MoveFileW(tmp_path, path);
+        if (!MoveFileExW(tmp_path, path, MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(tmp_path);
+            ret = 1;
+        }
     }
 
     *code = ret;
@@ -1020,6 +1044,8 @@ bool Builtin_Gzip(CommandAST* cmd, int* code) {
                         }
                         pos += len;
                     } else {
+                        fwprintf(stderr, L"gunzip: unsupported DEFLATE compression method (only stored blocks supported)\n");
+                        ret = 1;
                         break;
                     }
                 }

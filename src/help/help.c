@@ -170,6 +170,8 @@ void DisplayComprehensiveHelp(const wchar_t* category) {
         wprintf(L"  devinfo [-ruv] [-p dev] BSD-style device tree, resources, and device paths.\n");
         wprintf(L"  id, logname, whoami  Print user and group identities.\n");
         wprintf(L"  ps, pgrep, pkill     Snapshot, pattern search, or terminate processes.\n");
+        wprintf(L"  top [-bcHiS1] [-d s] [-E scale] [-n N] [-o f] [-p pid] [-u user] [-w cols]\n"
+                L"                       Real-time interactive process, CPU, and memory monitor.\n");
         wprintf(L"  nproc, uptime, free  Processor count, uptime, and memory usage.\n");
         wprintf(L"  cal, factor, seq, jot Calendar, prime factors, seq/random generator.\n");
         wprintf(L"  tsort [-q] [file]    Topological sort on pairs of nodes.\n");
@@ -216,7 +218,19 @@ void DisplayComprehensiveHelp(const wchar_t* category) {
         wprintf(L"  od [-b|-c|-d|-o|-x]  Dump files in octal, hex, decimal, or character formats.\n");
         wprintf(L"  sum [-r|-s] [file]   Checksum and count the blocks in a file (BSD/SysV).\n");
         wprintf(L"  leave [[+]hhmm]      Set a departure reminder alarm.\n");
-        wprintf(L"  caesar [rot], rot13  Decrypt/encrypt Caesar ciphers with frequency analysis.\n\n");
+        wprintf(L"  caesar [rot], rot13  Decrypt/encrypt Caesar ciphers with frequency analysis.\n");
+        wprintf(L"  fuser [-k|-s|-u] file... Identify or terminate processes holding open file locks.\n");
+        wprintf(L"  logger [-i|-s|-p pri|-t tag|-h host] [msg...] Log messages to Event Viewer or Syslog.\n");
+        wprintf(L"  envsubst [format] [file...] Substitute environment variables into template files.\n");
+        wprintf(L"  tput cap [args...]   Control terminal cursor, clear, colors, and query screen size.\n");
+        wprintf(L"  mkfifo [-m mode] path... Create Win32 named pipes for inter-process communication.\n");
+        wprintf(L"  drill, dig [-t type|-x|-q] name Advanced DNS query tool for TXT, MX, AAAA, SRV records.\n");
+        wprintf(L"  sponge [-a] [file]   Soak up standard input and write/replace file atomically.\n");
+        wprintf(L"  pedump, readpe [-h|-s|-i|-e|-a] file... Inspect Windows PE/COFF headers, imports, and exports.\n");
+        wprintf(L"  arping [-c n|-w ms] target ARP-level ping discovery bypassing Windows Firewall.\n");
+        wprintf(L"  cu, tip -l COMx [-s baud] Hardware serial console and microcontroller terminal interface.\n");
+        wprintf(L"  units [-q|-v] from to High-precision unit and dimensional converter.\n");
+        wprintf(L"  primes [start [stop]] Fast prime number sequence generator.\n\n");
     }
 
     if (showBatch) {

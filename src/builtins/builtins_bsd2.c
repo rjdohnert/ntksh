@@ -546,6 +546,12 @@ bool Builtin_Patch(CommandAST* cmd, int* code) {
             wchar_t* nl = wcschr(plines[i] + 4, L'\n');
             if (nl) *nl = L'\0';
             orig_file = StripPath(plines[i] + 4, p_strip);
+            if (!orig_file[0] || orig_file[0] == L'\\' || orig_file[0] == L'/' ||
+                wcschr(orig_file, L':') || wcsstr(orig_file, L"..")) {
+                fwprintf(stderr, L"patch: unsafe target path '%ls'\n", orig_file);
+                orig_file = NULL;
+                break;
+            }
             wcsncpy_s(detected_file, _countof(detected_file), orig_file, _TRUNCATE);
             orig_file = detected_file;
             break;
@@ -619,7 +625,8 @@ bool Builtin_Patch(CommandAST* cmd, int* code) {
 
             /* Process hunk lines */
             i++;
-            while (i < pcount && (plines[i][0] == L' ' || plines[i][0] == L'+' || plines[i][0] == L'-')) {
+            while (i < pcount && (plines[i][0] == L' ' || plines[i][0] == L'+' || plines[i][0] == L'-') &&
+                   wcsncmp(plines[i], L"--- ", 4) != 0 && wcsncmp(plines[i], L"+++ ", 4) != 0) {
                 wchar_t type = plines[i][0];
                 if (reverse) {
                     if (type == L'+') type = L'-';
@@ -993,7 +1000,11 @@ bool Builtin_Pax(IShell* shell, CommandAST* cmd, int* code) {
                 char buf[512];
                 while (rem > 0) {
                     size_t to_read = (rem > 512) ? 512 : (size_t)rem;
-                    fread(buf, 1, 512, rfp);
+                    size_t got = fread(buf, 1, 512, rfp);
+                    if (got < to_read) {
+                        if (out && got > 0) fwrite(buf, 1, got, out);
+                        break;
+                    }
                     if (out) fwrite(buf, 1, to_read, out);
                     rem -= to_read;
                 }
@@ -1270,7 +1281,11 @@ bool Builtin_Tar(IShell* shell, CommandAST* cmd, int* code) {
                 char buf[512];
                 while (rem > 0) {
                     size_t to_read = (rem > 512) ? 512 : (size_t)rem;
-                    fread(buf, 1, 512, rfp);
+                    size_t got = fread(buf, 1, 512, rfp);
+                    if (got < to_read) {
+                        if (out && got > 0) fwrite(buf, 1, got, out);
+                        break;
+                    }
                     if (out) fwrite(buf, 1, to_read, out);
                     rem -= to_read;
                 }

@@ -1,5 +1,54 @@
 ===============================================================================
 ntksh (KornShell for Windows) Changelog
+PC/OpenSystems LLC - Release Update (2026-12-01)
+===============================================================================
+
+NEW FEATURES
+-------------------------------------------------------------------------------
+* Native Interactive 'top' Utility:
+  Integrated a full-featured, Win32-native 'top' process, CPU, and memory
+  monitor into ntksh (with REPL tab-completion, help index, command reference,
+  and user guide documentation):
+  - Authentic switches: -b (batch mode), -c (command-line/full path toggle),
+    -d SECS / -s SECS (update interval), -E/-e SCALE (k/m/g/t memory scaling),
+    -H (thread counts), -i (hide idle processes), -n NUM (iteration limit),
+    -o FIELD (sort by %CPU, %MEM, PID, TIME+, RES, VIRT, SHR, USER, COMMAND,
+    THR, with '-' reverse prefix), -p PID,... (PID filter list),
+    -S (cumulative CPU time), -u/-U USER (user filter), -1 (per-CPU/aggregate),
+    -w [COLS] (width override), -h/--help//?, -v/-V/--version.
+  - Interactive keys: q/Esc/Ctrl+C (quit), Space/Enter (refresh), P/M/T/N (sort
+    by %CPU/%MEM/TIME+/PID), R (reverse), i (idle toggle), c (cmdline toggle),
+    H (threads toggle), 1 (per-CPU toggle), k (kill PID), r (renice PID),
+    h/? (help overlay).
+  - Flicker-free rendering: Uses alternate screen buffer (\x1b[?1049h), cursor
+    hiding (\x1b[?25l), per-line end-clear (\x1b[K), and single-buffer atomic
+    WriteConsoleW output with dynamic row clamping to eliminate screen blinking.
+
+CORE SHELL & BUILT-IN FIXES
+-------------------------------------------------------------------------------
+* Shell & Expansion Correctness:
+  - Fixed 'set -e --' so positional parameters are cleared instead of dumping
+    the environment.
+  - Fixed shortest prefix/suffix parameter trim edge cases (${x#*}, ${x%pat}).
+  - Fixed 'test' / '[' literal '=' matching vs '[[' pattern '==' matching.
+
+* Text, AWK, and Secondary/BSD Utility Improvements:
+  - Fixed 'sort -u' deduplication of sorted lines.
+  - Fixed 'awk' '/regex/' pattern rule evaluation and 'exit' inside functions.
+  - Implemented and hardened 'grep -I/-U', 'diff -p', 'stat -L/-c', 'leave'
+    time validation, 'mkfifo', 'whoami /groups' & '/priv' token privilege
+    queries, 'od -b' 1-byte octal output, 'units' length conversion without
+    storage unit collision, and 'jot' unsafe '%s' format specifier rejection.
+
+DOCUMENTATION & TESTING
+-------------------------------------------------------------------------------
+* Updated built-in 'help' output, 'command_reference.md', and 'user_guide.md'
+  (including 'installer/' copies) with 'top' syntax, switches, and examples.
+* Verified with AddressSanitizer/UBSan ('build.ps1 -GenerateAmalgamation -ASan')
+  and release build ('build.ps1') — 100% pass on 'tests/run_tests.ps1'.
+
+===============================================================================
+ntksh (KornShell for Windows) Changelog
 PC/OpenSystems LLC - Release 93u+m/4.0.16 (2026-11-23)
 ===============================================================================
 

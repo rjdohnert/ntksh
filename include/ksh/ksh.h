@@ -20,6 +20,8 @@ typedef struct EnvEntry {
     bool lowercase;
     bool uppercase;
     bool is_nameref;
+    bool is_binary;
+    bool is_hex_float;
     wchar_t alignment;
     unsigned int integerBase;
     unsigned int width;
@@ -145,6 +147,8 @@ typedef struct ShellJob {
     int id;
     DWORD pid;
     HANDLE hProcess;
+    HANDLE hJob;
+    HANDLE hWaitHandle;
     wchar_t command[512];
     bool running;
     bool stopped;
@@ -225,6 +229,7 @@ struct IShell {
     bool notify;
     bool monitor;
     bool hashall;
+    bool posix;
     int editMode;
     WORD defaultConsoleAttributes;
     bool capturedConsoleAttributes;
@@ -242,6 +247,7 @@ struct IShell {
     /* Descriptors 3-9 set by exec or by fd redirections; NULL when unused. */
     HANDLE fdTable[KSH_FD_COUNT];
     bool execReplaced;
+    bool isSubshell;
     ShellTypeDef* types;
 
     void (*RunREPL)(IShell* self);
@@ -277,6 +283,7 @@ wchar_t* BuildWin32CommandLine(wchar_t** argv, int argc);
    bodies each time the redirection executes. */
 void Ksh_HeredocRegister(const wchar_t* path);
 void Ksh_HeredocUnregister(const wchar_t* path);
+void Ksh_HeredocCleanupAll(void);
 /* Appends word to buf (space-separated) quoted so the shell re-parses it as one literal word.
    Returns false if it does not fit. */
 bool Ksh_AppendShellWord(wchar_t* buf, size_t cap, const wchar_t* word);

@@ -37,7 +37,7 @@ static void GetProcessInfoByPid(DWORD pid, wchar_t* out_proc, size_t proc_sz, wc
     if (QueryFullProcessImageNameW(hProc, 0, fullPath, &pathLen)) {
         const wchar_t* base = wcsrchr(fullPath, L'\\');
         base = base ? base + 1 : fullPath;
-        wcsncpy(out_proc, base, proc_sz);
+        wcsncpy_s(out_proc, proc_sz, base, _TRUNCATE);
     }
 
     HANDLE hToken = NULL;
@@ -53,13 +53,13 @@ static void GetProcessInfoByPid(DWORD pid, wchar_t* out_proc, size_t proc_sz, wc
                 SID_NAME_USE use;
                 if (LookupAccountSidW(NULL, pTu->User.Sid, name, &nameLen, dom, &domLen, &use)) {
                     if (domLen > 0 && wcscmp(dom, L"BUILTIN") != 0) {
-                        swprintf(out_user, user_sz, L"%ls\\%ls", dom, name);
+                        _snwprintf_s(out_user, user_sz, _TRUNCATE, L"%ls\\%ls", dom, name);
                     } else {
-                        wcsncpy(out_user, name, user_sz);
+                        wcsncpy_s(out_user, user_sz, name, _TRUNCATE);
                     }
                 }
-                free(pTu);
             }
+            free(pTu);
         }
         CloseHandle(hToken);
     }
@@ -1028,6 +1028,9 @@ bool Builtin_Lam(CommandAST* cmd, int* code) {
                     if (!fp) fp = _wfsopen(arg, L"rt", _SH_DENYNO);
                     if (!fp) {
                         fwprintf(stderr, L"lam: %ls: No such file or directory\n", arg);
+                        for (int k = 0; k < file_count; k++) {
+                            if (files[k] && files[k] != stdin) fclose(files[k]);
+                        }
                         *code = 1;
                         return true;
                     }

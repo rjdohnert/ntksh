@@ -1,1321 +1,442 @@
-# ntksh Built-in Commands Reference Manual
+# ntksh Command Reference Manual
+**Windows NT KornShell (ntksh) Comprehensive Built-in Command Reference**
 
-Comprehensive technical reference manual for all built-in commands and coreutils embedded in **ntksh** (Windows NT KornShell). Every command listed executes natively in-process on Windows NT without external DLLs, MSYS, or Cygwin dependencies.
+`ntksh` is a high-performance, native Windows NT implementation of the AT&T KornShell (`ksh93`) language and POSIX.1-2024 shell standard, bundled with a comprehensive built-in catalog of **over 200 Unix, BSD, Coreutils, and Windows CMD commands**. Every built-in command executes directly in-process with 100% native Win32/NT and Universal C Runtime (UCRT) APIs, requiring zero external Unix runtime layers, POSIX emulators, or MSYS/Cygwin DLLs.
 
 ---
 
 ## Table of Contents
-
-1. [Special Built-ins & Evaluators (`:`, `.`, `[`, `[[`, `((`, `let`)](#1-special-built-ins--evaluators)
-2. [Shell Control, Flow & Scoping](#2-shell-control-flow--scoping)
-3. [Environment, Typeset & Variable Management](#3-environment-typeset--variable-management)
-4. [I/O, Printing & Reading](#4-io-printing--reading)
-5. [Process Control, Jobs & Traps](#5-process-control-jobs--traps)
-6. [Interactive Shell, Navigation & History](#6-interactive-shell-navigation--history)
-7. [Text Processing & Stream Editing](#7-text-processing--stream-editing)
-8. [Filesystem Operations & Metadata](#8-filesystem-operations--metadata)
-9. [Archive & Compression](#9-archive--compression)
-10. [Cryptography & Message Digests](#10-cryptography--message-digests)
-11. [Networking & Diagnostics](#11-networking--diagnostics)
-12. [System Information & Process Inspection](#12-system-information--process-inspection)
-13. [Windows Batch & CMD Built-in Suite](#13-windows-batch--cmd-built-in-suite)
-14. [Dynamic Module & Extension System](#14-dynamic-module--extension-system)
+1. [Core POSIX & KornShell Built-ins](#1-core-posix--kornshell-built-ins)
+2. [Process Management & Job Control](#2-process-management--job-control)
+3. [File System, Path & Directory Operations](#3-file-system-path--directory-operations)
+4. [Text Processing, Stream Editors & Formatting](#4-text-processing-stream-editors--formatting)
+5. [Checksums, Cryptography & Archives](#5-checksums-cryptography--archives)
+6. [Networking, Sockets & DNS Inspection](#6-networking-sockets--dns-inspection)
+7. [Terminal Formatting, Console & System Metrics](#7-terminal-formatting-console--system-metrics)
+8. [Windows CMD & Batch Compatibility Built-ins](#8-windows-cmd--batch-compatibility-built-ins)
+9. [Recently Added BSD Power Tools](#9-recently-added-bsd-power-tools)
+10. [Complete A-to-Z Built-in Command Index](#10-complete-a-to-z-built-in-command-index)
 
 ---
 
-## 1. Special Built-ins & Evaluators
+## 1. Core POSIX & KornShell Built-ins
 
-### `:` (colon)
-- **Syntax:** `: [arguments...]`
-- **Description:** Null command; expands arguments and redirections, returns exit status `0`.
-- **Example:**
-  ```sh
-  : ${TIMEOUT:=30}    # Set default if unset
-  while :; do echo "loop"; break; done
-  ```
-
-### `.` (dot) / `source`
-- **Syntax:** `. filename [arguments...]` or `source filename [arguments...]`
-- **Description:** Read and execute commands from `filename` in the current shell environment. Positional parameters are temporarily set to `arguments`.
-- **Example:**
-  ```sh
-  . ~/ksh.ini
-  source ./config.env
-  ```
-
-### `[` (test)
-- **Syntax:** `[ expression ]`
-- **Description:** POSIX standard condition evaluation utility. Closing bracket `]` is required.
-- **Example:**
-  ```sh
-  [ -f "app.log" ] && echo "Found file"
-  [ "$val" -gt 10 ] && echo "Greater"
-  ```
-
-### `[[` (extended test)
-- **Syntax:** `[[ expression ]]`
-- **Description:** KornShell extended compound conditional evaluator. Supports regex matching (`=~`), wildcard glob matching (`==`, `!=`), POSIX character classes (`[[:alpha:]]`, `[[:digit:]]`), and logical operators (`&&`, `||`, `!`). Words are not subjected to word splitting or pathname expansion.
-- **Example:**
-  ```sh
-  [[ $filename == @(*.c|*.h) ]] && echo "C source/header"
-  [[ $name == [[:alpha:]]* ]] && echo "Starts with letter"
-  [[ $input =~ ^[0-9]+$ ]] && echo "Numeric integer"
-  ```
-
-### `((` `))` (arithmetic command)
-- **Syntax:** `(( expression ))`
-- **Description:** Evaluates arithmetic expression. If the value of the expression is non-zero, exit status is 0; otherwise 1. Supports assignments, pre/post increment, and C99 math functions.
-- **Example:**
-  ```sh
-  (( count++ ))
-  (( x = sqrt(16) + 10 ))
-  if (( x > 10 )); then echo "Large"; fi
-  ```
-
-### `let`
-- **Syntax:** `let arg [arg...]`
-- **Description:** Evaluates each argument as an arithmetic expression. Returns 0 if the last expression evaluates to non-zero, 1 if zero.
-- **Example:**
-  ```sh
-  let "x = 10 * 5" "y = x + 2"
-  let "z = abs(-42)"
-  ```
-
-### `expr`
-- **Syntax:** `expr arg1 op arg2`
-- **Description:** Evaluates an expression and prints the result to standard output (arithmetic, comparison, string length).
-- **Example:**
-  ```sh
-  expr 5 + 10
-  expr length "hello world"
-  ```
+| Command | Synopsis | Purpose & Win32 Integration | Origin |
+| :--- | :--- | :--- | :--- |
+| `.` / `source` | `. file [args...]` | Execute shell commands from a script within the current process context. | POSIX / ksh |
+| `:` / `true` | `: [args...]` | Null command returning exit status 0 (success). | POSIX |
+| `[` / `test` | `[ expr ]` / `test expr` | Evaluate conditional, numeric, string, and file expressions. | POSIX |
+| `[[` | `[[ expr ]]` | KornShell compound test supporting regex matching (`=~`), wildcards (`==`), and short-circuit logic (`&&`, `\|\|`). | ksh93 |
+| `alias` | `alias [-p] [name[=val]...]` | Define, inspect, or list command aliases. | POSIX / ksh |
+| `autoload` | `autoload [fn...]` | Mark function names for automatic loading from `FPATH`. | ksh93 |
+| `builtin` | `builtin [-d] [name...]` | Invoke, enable, or disable built-in utility overrides. | ksh93 |
+| `cd` / `chdir` | `cd [-L\|-P] [dir]` | Change current directory (supports forward slashes `/`, Windows `\\`, `~` expansion, and `CDPATH`). | POSIX |
+| `command` | `command [-p] [-v\|-V] cmd` | Execute command bypassing functions or lookup command path. | POSIX |
+| `echo` | `echo [-n\|-e\|-E] [args...]` | Print arguments separated by space (XSI-compliant backslash escape expansion enabled by default). | POSIX / XSI |
+| `eval` | `eval [args...]` | Concatenate arguments and parse/execute them as shell code. | POSIX |
+| `exec` | `exec [-c] [cmd [args...]]` | Replace shell process or apply persistent file descriptor redirections (`exec 3>&1`). | POSIX |
+| `exit` | `exit [n]` | Terminate the shell with exit status `n`. | POSIX |
+| `export` | `export [-p] [name[=val]...]` | Mark variables for export to child processes via Win32 environment block. | POSIX |
+| `false` | `false` | Return exit status 1 (failure). | POSIX |
+| `fc` | `fc [-e editor] [-l] [-n] [first [last]]` | Inspect or edit and re-execute command history. | POSIX |
+| `float` | `float [name[=val]...]` | Equivalent to `typeset -E`; declares IEEE-754 floating-point variables. | ksh93 |
+| `functions` | `functions [name...]` | Equivalent to `typeset -f`; list or display function bodies. | ksh93 |
+| `getopts` | `getopts optstring var [args...]` | Parse positional parameters or arguments according to option string. | POSIX |
+| `hash` | `hash [-r] [cmd...]` | Inspect or flush the shell command execution location hash table. | POSIX |
+| `hist` / `history` | `history [-n] [first [last]]` | Display recent interactive command history. | ksh |
+| `integer` | `integer [name[=val]...]` | Equivalent to `typeset -i`; declares integer variables. | ksh93 |
+| `let` | `let "expr..."` | Evaluate arithmetic expressions and return status 0 if non-zero, 1 if zero. | ksh93 |
+| `local` | `local [name[=val]...]` | Declare variables local to the executing function scope. | ksh / bash |
+| `nameref` | `nameref [var=target...]` | Equivalent to `typeset -n`; creates reference alias to another variable. | ksh93 |
+| `print` | `print [-n|-r|-s|-u fd|-f fmt] [args]` | AT&T KornShell enhanced output built-in. | ksh93 |
+| `printf` | `printf format [args...]` | Format and output strings, numbers, hex floats, and escape sequences. | POSIX |
+| `pwd` | `pwd [-L\|-P]` | Print working directory (logical or physical symlink-resolved). | POSIX |
+| `r` | `r [old=new] [cmd]` | Re-execute previous history command with optional substitution. | ksh |
+| `read` | `read [-r] [-p prompt] [-u fd] [var...]` | Read a line of input from stdin or file descriptor. | POSIX / ksh |
+| `readonly` | `readonly [-p] [name[=val]...]` | Mark shell variables as read-only and immutable. | POSIX |
+| `return` | `return [n]` | Return from function or sourced script with status `n`. | POSIX |
+| `set` | `set [+/-opts] [args...]` | Set/toggle shell options (`-o posix`, `-e`, `-u`, `-x`, `-n`) or positional parameters. | POSIX |
+| `setvar` | `setvar name value` | Assign literal value directly to a shell variable without expansion. | FreeBSD sh |
+| `shift` | `shift [n]` | Shift positional parameters `$1..$N` by `n` positions. | POSIX |
+| `times` | `times` | Print accumulated user and kernel CPU execution times for shell and children. | POSIX |
+| `trap` | `trap [-l] [action] [sig...]` | Register or list signal handlers (EXIT, INT, TERM, HUP, PIPE, WINCH). | POSIX |
+| `type` / `whence` | `type [-a|-p] name...` | Identify command classification (alias, builtin, function, external binary). | POSIX / ksh |
+| `typeset` | `typeset [-aAfbEinrtuxLX] [var[=val]]`| Set attributes: array (`-a`/`-A`), integer (`-i`), float (`-E`/`-F`), hex-float (`-X`), base64 (`-b`), move/rename (`-m`), uppercase (`-u`), lowercase (`-l`), alignment/width (`-L`/`-R`/`-Z`), user types (`-T`). | ksh93 |
+| `ulimit` | `ulimit [-a|-n limit]` | Query or adjust Win32 CRT file descriptor limits. | POSIX |
+| `umask` | `umask [-S] [-p] [mode]` | Query or set file creation mask (maps to Win32 file security attributes). | POSIX |
+| `unalias` | `unalias [-a] name...` | Remove aliases from the shell dictionary. | POSIX |
+| `unset` | `unset [-f\|-v] name...` | Unset variables, compound trees, or functions. | POSIX |
 
 ---
 
-## 2. Shell Control, Flow & Scoping
+## 2. Process Management & Job Control
 
-### `eval`
-- **Syntax:** `eval [arg...]`
-- **Description:** Concatenates arguments with spaces, parses the resulting string as shell code, and executes it in the current environment.
-- **Example:**
-  ```sh
-  cmd="echo 'Running dynamic code'"
-  eval "$cmd"
-  ```
-
-### `exec`
-- **Syntax:** `exec [command [arguments...]]` or `exec <file`, `exec >file`, `exec 3>file`
-- **Description:** Replaces shell with `command`, or applies permanent I/O redirections to file descriptors (0–9) without creating a child process.
-- **Example:**
-  ```sh
-  exec 3>&1 >logfile.txt    # Save stdout in fd 3, redirect stdout to file
-  exec 1>&3 3>&-           # Restore stdout, close fd 3
-  ```
-
-### `command`
-- **Syntax:** `command [-v|-V|-p] command [args...]`
-- **Description:** Executes `command` while suppressing shell function lookup. `-v` prints command resolution path/type; `-p` restricts PATH to default system directories.
-- **Example:**
-  ```sh
-  command ls -la
-  command -v awk
-  ```
-
-### `builtin`
-- **Syntax:** `builtin [-f lib.dll [cmd]] [-d cmd] [-s] [cmd [args...]]`
-- **Description:** Classic ksh93 dynamic built-in loader. `-f` dynamically loads built-in `cmd` from Windows DLL; `-d` removes dynamic built-in; `-s` lists dynamic built-ins; without flags executes built-in directly bypassing functions and aliases.
-- **Example:**
-  ```sh
-  builtin -f ./sample_module.dll sample_classic
-  builtin -s
-  builtin -d sample_classic
-  ```
-
-### `break`
-- **Syntax:** `break [n]`
-- **Description:** Exits from within the innermost `n` enclosing `for`, `while`, or `until` loops.
-- **Example:**
-  ```sh
-  for i in 1 2 3 4 5; do
-      [ "$i" -eq 3 ] && break
-  done
-  ```
-
-### `continue`
-- **Syntax:** `continue [n]`
-- **Description:** Resumes the next iteration of the `n`-th enclosing loop.
-- **Example:**
-  ```sh
-  for i in 1 2 3; do
-      [ "$i" -eq 2 ] && continue
-      echo "$i"
-  done
-  ```
-
-### `return`
-- **Syntax:** `return [n]`
-- **Description:** Causes a function or sourced script to stop executing and return status `n` to the caller.
-- **Example:**
-  ```sh
-  my_func() {
-      [ -z "$1" ] && return 1
-      return 0
-  }
-  ```
-
-### `exit`
-- **Syntax:** `exit [n]`
-- **Description:** Terminates the shell session with exit status code `n`.
-- **Example:**
-  ```sh
-  exit 0
-  ```
-
-### `true` / `false`
-- **Syntax:** `true`, `false`
-- **Description:** `true` returns exit status 0 (success); `false` returns exit status 1 (failure).
-- **Example:**
-  ```sh
-  while true; do break; done
-  ```
-
-### `functions` / `autoload`
-- **Syntax:** `functions [name...]`, `autoload [name...]`
-- **Description:** Lists defined shell functions or marks functions for autoloading from `FPATH`.
-- **Example:**
-  ```sh
-  functions
-  ```
+| Command | Synopsis | Purpose & Win32 Integration | Origin |
+| :--- | :--- | :--- | :--- |
+| `bg` | `bg [job_id]` | Resume suspended background jobs. | POSIX |
+| `fg` | `fg [job_id]` | Bring background job into foreground interactive console focus. | POSIX |
+| `jobs` | `jobs [-l|-p] [job_id...]` | List active background child jobs and Windows Job Object process trees. | POSIX |
+| `disown` | `disown [job_id...]` | Remove job from shell tracking so shell exit will not kill it. | ksh93 |
+| `fuser` | `fuser [-k] [-s] [-u] file...` | Identify or terminate processes holding open file locks via Restart Manager. | BSD / POSIX |
+| `kill` | `kill [-s sig\|-num] pid...` | Send signal or terminate Windows process trees. | POSIX |
+| `nice` | `nice [-n priority] cmd [args...]` | Execute command with modified Windows priority class. | BSD / POSIX |
+| `nohup` | `nohup cmd [args...]` | Run command immune to console closures or logoffs. | BSD / POSIX |
+| `pgrep` | `pgrep [-l|-f|-i] pattern` | Search running process table matching regex pattern. | BSD / Linux |
+| `pkill` | `pkill [-sig] [-f|-i] pattern` | Signal processes matching regular expression. | BSD / Linux |
+| `ps` | `ps [-a|-e|-f|-l]` | Display snapshot of active system processes using `CreateToolhelp32Snapshot`. | POSIX |
+| `renice` | `renice [-n pri] -p pid...` | Adjust priority class of already running processes (`SetPriorityClass`). | BSD |
+| `taskkill` | `taskkill [/PID pid \| /IM image] [/F]` | Terminate tasks using Windows TaskKill semantics. | Windows |
+| `tasklist` | `tasklist [/M] [/V]` | Display task enumeration with memory metrics. | Windows |
+| `wait` | `wait [job_or_pid...]` | Wait for background processes using `WaitForMultipleObjects`. | POSIX |
 
 ---
 
-## 3. Environment, Typeset & Variable Management
+## 3. File System, Path & Directory Operations
 
-### `export` / `setenv`
-- **Syntax:** `export [-p] [name[=value]...]`, `setenv [name [value]]`
-- **Description:** Marks shell variables for export to child processes via Win32 environment inheritance. `-p` outputs reusable export statements.
-- **Example:**
-  ```sh
-  export PATH="/usr/bin:$PATH"
-  export PORT=8080
-  export -p
-  ```
-
-### `unset`
-- **Syntax:** `unset [-v|-f] name...`
-- **Description:** Unsets environment variables, shell variables, or functions (`-f`).
-- **Example:**
-  ```sh
-  unset MY_VAR
-  unset -f my_func
-  ```
-
-### `readonly`
-- **Syntax:** `readonly [-p] [name[=value]...]`
-- **Description:** Marks variables as read-only; subsequent assignments or `unset` produce an error.
-- **Example:**
-  ```sh
-  readonly API_KEY="abc-123"
-  ```
-
-### `typeset`
-- **Syntax:** `typeset [-p] [-ilurx] [-a|-A|-n] [-Z[n]] [-L[n]|-R[n]] [-T type] [name[=value]...]`
-- **Description:** Sets or displays variable types and attributes conforming to ksh93 standards:
-  - `-i[base]`: Integer type (optional numeric base).
-  - `-l`: Converts assigned values to lowercase.
-  - `-u`: Converts assigned values to uppercase.
-  - `-r`: Readonly variable attribute.
-  - `-x`: Export to environment.
-  - `-a`: Indexed array.
-  - `-A`: Associative array (key-value hash table).
-  - `-n`: Nameref (reference variable / pointer).
-  - `-Z[n]`: Right-justified zero-filled numeric padding.
-  - `-L[n]`: Left-justified text formatting.
-  - `-R[n]`: Right-justified text formatting.
-  - `-T`: Define new object type/class with fields and methods.
-- **Example:**
-  ```sh
-  typeset -u UPPER="make upper"
-  typeset -i COUNT=42
-  typeset -A servers
-  typeset -n ref=UPPER
-  typeset -Z5 NUM=7             # Output: 00007
-  typeset -T Point_t=( float x=0; float y=0 )
-  ```
-
-### `local`
-- **Syntax:** `local name[=value]...`
-- **Description:** Declares variable with function-local scope. Restores previous caller value when function exits.
-- **Example:**
-  ```sh
-  my_func() {
-      local temp="isolated"
-  }
-  ```
-
-### `integer` / `float` / `nameref`
-- **Syntax:** `integer var`, `float var`, `nameref ref=target`
-- **Description:** Convenience aliases for `typeset -i`, `typeset -E`, and `typeset -n`.
-- **Example:**
-  ```sh
-  integer index=0
-  float pi=3.14159
-  nameref target_ref=index
-  ```
-
-### `setvar`
-- **Syntax:** `setvar name value`
-- **Description:** Assigns literal value to shell variable without evaluation.
-- **Example:**
-  ```sh
-  setvar raw_text "val with spaces"
-  ```
-
-### `set`
-- **Syntax:** `set [-e|-u|-x|-n|-v|-C|-o option] [-- args...]`
-- **Description:** Controls shell execution flags and positional parameters:
-  - `-e`: Exit immediately on unhandled command failure.
-  - `-u`: Error when expanding unset variables (`nounset`).
-  - `-x`: Trace executed commands to stderr (`xtrace`).
-  - `-n`: Read commands without executing (`noexec`).
-  - `-v`: Print shell input lines as they are read (`verbose`).
-  - `-C`: Prevent overwriting existing regular files on redirection (`noclobber`).
-  - `-o pipefail`: Pipeline return status equals last non-zero exit code.
-  - `-o emacs` / `-o vi`: Toggle command line editing modes.
-  - `-- arg1 arg2`: Set positional parameters `$1`, `$2`, etc.
-- **Example:**
-  ```sh
-  set -e -o pipefail
-  set -- alpha beta gamma
-  ```
-
-### `shift`
-- **Syntax:** `shift [n]`
-- **Description:** Shifts positional parameters to the left by `n` positions (default `1`). `$#` is decremented.
-- **Example:**
-  ```sh
-  shift 2
-  ```
-
-### `umask`
-- **Syntax:** `umask [-S] [-p] [mask]`
-- **Description:** Sets or displays file creation mask. Supports octal (`022`) or symbolic mode.
-- **Example:**
-  ```sh
-  umask 022
-  ```
+| Command | Synopsis | Purpose & Win32 Integration | Origin |
+| :--- | :--- | :--- | :--- |
+| `basename` | `basename string [suffix]` | Strip leading directory components and optional trailing suffix. | POSIX |
+| `chflags` | `chflags [-R] flags file...` | Change file system flags (hidden, readonly, archive, system). | BSD |
+| `chmod` | `chmod [-R] mode file...` | Modify file access modes and read-only attributes. | POSIX / BSD |
+| `chown` | `chown [-R] owner[:group] file...`| Modify file owner/group SID in NT security descriptors. | POSIX / BSD |
+| `cp` | `cp [-r|-f|-p|-v] src dst` | Copy files or directories with attribute preservation. | POSIX / BSD |
+| `dirname` | `dirname string` | Strip trailing component from file path. | POSIX |
+| `dirs` | `dirs [-c|-v]` | Display directory stack. | ksh / csh |
+| `du` | `du [-a|-h|-s] [path...]` | Calculate recursive disk space used by directories. | POSIX / BSD |
+| `df` | `df [-h] [path...]` | Report free and used disk space on NTFS/FAT drive volumes. | POSIX / BSD |
+| `file` | `file file...` | Determine file MIME and binary type inspection. | POSIX / BSD |
+| `find` | `find [path...] [criteria...]` | Recursive directory tree search engine supporting full BSD qualifiers. | POSIX / BSD |
+| `fstat` | `fstat [-v] [-p pid] [file...]`| Inspect open files and process handles. | BSD |
+| `install` | `install [-d] [-m mode] src dst`| Copy binary files and create directories with permissions. | BSD / GNU |
+| `link` | `link file1 file2` | Create hard link between files using `CreateHardLinkW`. | POSIX |
+| `ln` | `ln [-s|-f|-v] target linkname` | Create symbolic links (`CreateSymbolicLinkW`) or hard links. | POSIX |
+| `ls` | `ls [-a|-l|-h|-r|-t|-S|-1|-d]` | List directory contents with colorized formatting and sorting. | POSIX / BSD |
+| `mkdir` / `md` | `mkdir [-p] [-m mode] dir...` | Create directories including intermediate parents (`-p`). | POSIX |
+| `mkfifo` | `mkfifo [-m mode] path...` | Create Win32 Named Pipes (`\\.\pipe\ntksh_*`) for IPC. | BSD / POSIX |
+| `mktemp` | `mktemp [-d|-u] [template]` | Safely create unique temporary files or directories. | BSD |
+| `mtree` | `mtree [-c|-f spec] [-p path]` | Validate or produce directory hierarchy specifications with SHA-256 digests. | BSD |
+| `mv` | `mv [-f|-n|-v] src dst` | Move or rename files and directories using `MoveFileExW`. | POSIX / BSD |
+| `popd` | `popd` | Pop top directory from stack and change working directory. | ksh / csh |
+| `pushd` | `pushd dir` | Push current directory onto stack and change to `dir`. | ksh / csh |
+| `readlink` | `readlink [-f] linkname` | Resolve and display target path of symlink or junction point. | BSD / GNU |
+| `realpath` | `realpath path...` | Canonicalize path resolving symlinks, drive letters, and relative dots. | BSD |
+| `rm` | `rm [-r|-f|-v|-d] file...` | Remove files or directories. | POSIX / BSD |
+| `rmdir` / `rd` | `rmdir [-p] dir...` | Remove empty directories. | POSIX |
+| `srm` / `shred` | `srm [-f] [-z] file...` | Cryptographically overwrite and securely erase file contents. | BSD / GNU |
+| `stat` | `stat [-f fmt] file...` | Display file inode, permissions, timestamps, and NT attributes. | BSD / Linux |
+| `sync` | `sync` | Flush all filesystem cache buffers to disk via `FlushFileBuffers`. | POSIX |
+| `touch` | `touch [-a|-m|-c|-r file] file...`| Update access and modification timestamps (`SetFileTime`). | POSIX |
+| `truncate` | `truncate -s size file...` | Shrink or extend file size using `SetEndOfFile`. | BSD / GNU |
+| `unlink` | `unlink file` | Remove file entry via `DeleteFileW`. | POSIX |
 
 ---
 
-## 4. I/O, Printing & Reading
+## 4. Text Processing, Stream Editors & Formatting
 
-### `echo`
-- **Syntax:** `echo [-n|-e|-E] [args...]`
-- **Description:** Writes arguments separated by spaces and terminated with newline to stdout. `-n` suppresses newline; `-e` enables backslash escape interpretation (`\n`, `\t`); `-E` disables escapes.
-- **Example:**
-  ```sh
-  echo -n "Username: "
-  echo -e "Line1\nLine2"
-  ```
-
-### `print`
-- **Syntax:** `print [-nrR] [-u fd] [-f format] [-p] [args...]`
-- **Description:** Authentic KornShell output command:
-  - `-n`: Suppress trailing newline.
-  - `-r` / `-R`: Raw mode; do not interpret backslash escapes.
-  - `-u fd`: Write to file descriptor number `fd` (e.g. `-u 2` for stderr).
-  - `-f format`: Format like printf.
-  - `-p`: Redirect to active coprocess pipeline.
-- **Example:**
-  ```sh
-  print -u 2 "Error message"
-  print -r "C:\path\without\escapes"
-  print -p "Message to coprocess"
-  ```
-
-### `printf`
-- **Syntax:** `printf format [arguments...]`
-- **Description:** Formats and writes arguments under control of the format string (supports `%d`, `%s`, `%f`, `%x`, `%b`, width/precision specifiers, escape sequences).
-- **Example:**
-  ```sh
-  printf "%-15s: %04d\n" "Item" 42
-  printf "Hex: 0x%X\n" 255
-  ```
-
-### `read`
-- **Syntax:** `read [-r] [-s] [-p prompt] [-n nchars] [-d delim] [-u fd] [-a|-A arr] [name...]`
-- **Description:** Reads one line from standard input (or descriptor `fd`), splits fields according to `IFS`, and assigns to variables:
-  - `-r`: Raw mode; do not allow backslashes to escape characters.
-  - `-s`: Silent mode; do not echo input to console (passwords).
-  - `-p prompt`: Display prompt string before reading.
-  - `-n count`: Return after reading `count` characters.
-  - `-d delim`: Use delimiter character instead of newline.
-  - `-a` / `-A`: Read into indexed array.
-- **Example:**
-  ```sh
-  read -r -p "Enter name: " username
-  read -s -p "Password: " secret
-  read -A items
-  ```
-
----
-
-## 5. Process Control, Jobs & Traps
-
-### `jobs`
-- **Syntax:** `jobs [-l|-p|-r|-s]`
-- **Description:** Lists active background processes, job IDs, PIDs, and running/stopped state.
-- **Example:**
-  ```sh
-  jobs -l
-  ```
-
-### `bg` / `fg`
-- **Syntax:** `bg [%jobid]`, `fg [%jobid]`
-- **Description:** Resumes a stopped job in the background (`bg`) or brings a background job to the foreground (`fg`).
-- **Example:**
-  ```sh
-  fg %1
-  bg %2
-  ```
-
-### `disown`
-- **Syntax:** `disown [%jobid | pid]`
-- **Description:** Removes specified background job from shell job control tracking table.
-- **Example:**
-  ```sh
-  disown %1
-  ```
-
-### `wait`
-- **Syntax:** `wait [pid | %jobid]`
-- **Description:** Waits for specified background child process or job to complete and returns its exit status. Without arguments, waits for all active child jobs.
-- **Example:**
-  ```sh
-  long_job &
-  wait $!
-  ```
-
-### `kill` / `pkill`
-- **Syntax:** `kill [-s sig | -sig] pid...`, `pkill [-f] pattern`
-- **Description:** Sends signal to process IDs or matches process names. Supports `INT` (2), `KILL` (9), `TERM` (15), `HUP` (1), and `0` (liveness check). `kill -l` lists supported signals.
-- **Example:**
-  ```sh
-  kill -TERM 1234
-  kill -0 1234         # Verify process is running
-  pkill notepad.exe
-  ```
-
-### `trap`
-- **Syntax:** `trap [action] [signal...]`, `trap -p`
-- **Description:** Registers shell command `action` to execute upon receiving specified signals or pseudo-signals (`EXIT`, `ERR`, `INT`, `TERM`).
-- **Example:**
-  ```sh
-  trap 'rm -f "$temp_file"' EXIT
-  trap 'echo "Aborted"; exit 1' INT
-  ```
-
-### `suspend`
-- **Syntax:** `suspend [-f]`
-- **Description:** Suspends interactive shell process execution until a key is pressed.
-- **Example:**
-  ```sh
-  suspend
-  ```
-
-### `times`
-- **Syntax:** `times`
-- **Description:** Prints accumulated user and system CPU times for the shell and its children.
-- **Example:**
-  ```sh
-  times
-  ```
-
-### `ulimit`
-- **Syntax:** `ulimit [-a|-n [limit]]`
-- **Description:** Displays or sets process resource limits (open file descriptors).
-- **Example:**
-  ```sh
-  ulimit -a
-  ```
+| Command | Synopsis | Purpose & Win32 Integration | Origin |
+| :--- | :--- | :--- | :--- |
+| `apply` | `apply [-a char] [-n] cmd arg...`| Apply command to consecutive subsets of argument tokens. | BSD |
+| `awk` | `awk [-F fs] [-v k=v] 'prog' [file...]`| Pattern scanning, arithmetic, array processing, and text language engine. | POSIX / BSD |
+| `caesar` / `rot13` | `caesar [rot] [file...]` | Decrypt/encrypt Caesar rotation ciphers with frequency analysis. | BSD |
+| `cat` | `cat [-n|-b|-s|-E|-T] [file...]` | Concatenate files and write to standard output. | POSIX |
+| `col` | `col [-b] [-x] [file...]` | Filter reverse line feeds and backspaces for formatting clean text. | BSD |
+| `colrm` | `colrm [start [stop]]` | Remove selected character columns from line streams. | BSD |
+| `column` | `column [-t] [-s del] [file...]` | Columnate text lists into aligned tabular layouts. | BSD |
+| `comm` | `comm [-123] file1 file2` | Select or reject lines common to two sorted files. | POSIX |
+| `csplit` | `csplit [-k|-s] [-f pfx] file arg...`| Context-based stream splitting based on regex and line offsets. | POSIX / BSD |
+| `cut` | `cut [-b|-c|-f list] [-d del] [file...]`| Print selected column slices or delimited fields. | POSIX |
+| `diff` | `diff [-u|-q|-i|-w|-B] file1 file2`| Compare files line by line (outputs Unified, Normal, or Context diffs). | POSIX / BSD |
+| `dos2unix` / `unix2dos`| `dos2unix file...` | Convert text files between Windows CRLF and Unix LF line breaks. | BSD / Linux |
+| `envsubst` | `envsubst [format] [file...]` | Interpolate environment variables into configuration templates safely. | BSD / GNU |
+| `expand` / `unexpand` | `expand [-t n] [file...]` | Convert between tabs and space characters. | POSIX |
+| `fmt` | `fmt [-c|-m|-s] [-w width] [file...]`| Wrap paragraphs to standard column width. | BSD |
+| `fold` | `fold [-w width] [-s] [file...]` | Wrap input lines at exact column bounds or word breaks. | POSIX / BSD |
+| `grep` / `egrep` / `fgrep` | `grep [-i|-v|-c|-l|-n|-E|-F] pat [file...]`| Fast pattern matching with POSIX BRE, ERE, and BSD extensions. | POSIX / BSD |
+| `head` | `head [-n n|-c n] [file...]` | Output first $N$ lines or bytes of input files. | POSIX |
+| `hexdump` / `hd` / `od` | `hexdump [-C] [file...]` | Canonical hex/ASCII dump of binary files. | BSD |
+| `join` | `join [-1 f] [-2 f] [-t c] file1 file2`| Relational database-style join on common field keys. | POSIX |
+| `jot` | `jot [reps [begin [end [step]]]]` | Generate random data, sequences, or repeated text strings. | BSD |
+| `lam` | `lam [-t term] [-s del] file...` | Laminate lines of multiple files side-by-side horizontally. | BSD |
+| `look` | `look [-df] [-t c] string [file]`| Fast dictionary and sorted file prefix search. | BSD |
+| `nl` | `nl [-b style] [file...]` | Line numbering filter supporting body/header delimiters. | POSIX / BSD |
+| `paste` | `paste [-s] [-d del] file...` | Merge corresponding lines of input files horizontally. | POSIX |
+| `patch` | `patch [-R|-s|-b] [-p n] [-i patch]`| Apply unified diff patches to source files. | POSIX / BSD |
+| `pr` | `pr [-h hdr] [-l len] [file...]` | Paginate files for printing with headers and line numbers. | POSIX / BSD |
+| `rev` | `rev [file...]` | Reverse lines characterwise (`abc` $\rightarrow$ `cba`). | BSD |
+| `rs` | `rs [-t|-T] [-c c] [-C c] [rows [cols]]`| Reshape and transpose data arrays between columns and rows. | BSD |
+| `sed` | `sed [-n] [-e script] [file...]` | Non-interactive stream editor for line-based substitutions (`s/find/rep/g`).| POSIX / BSD |
+| `seq` | `seq [-s sep] [-w] [first [step]] last`| Output sequence of numbers. | GNU / BSD |
+| `shuf` | `shuf [-n count] [-e args... \| file]`| Randomly permute input lines or list arguments. | GNU / BSD |
+| `sort` | `sort [-r|-n|-f|-u|-k field] [file...]`| Sort lines of text files alphabetically, numerically, or by key. | POSIX |
+| `split` | `split [-b n|-l n] [file [prefix]]`| Partition files into fixed-size byte or line pieces. | POSIX |
+| `strings` | `strings [-n len] [file...]` | Scan binary files for sequences of printable characters. | POSIX / BSD |
+| `tac` | `tac [file...]` | Reverse line order from bottom to top. | GNU / BSD |
+| `tail` | `tail [-n n|-c n|-f] [file...]` | Output last $N$ lines or follow growing stream (`-f`). | POSIX |
+| `tee` | `tee [-a] file...` | Duplicate pipeline input to stdout and one or more files. | POSIX |
+| `tr` | `tr [-c|-d|-s] set1 [set2]` | Translate, squeeze, or delete characters from stdin stream. | POSIX |
+| `tsort` | `tsort [file]` | Perform topological sort on directed acyclic graph pairs. | POSIX / BSD |
+| `ul` | `ul [-i] [file...]` | Translate underline and overstrike characters into ANSI escape codes. | BSD |
+| `uniq` | `uniq [-c|-d|-u|-i] [file...]` | Filter or tally adjacent duplicate lines. | POSIX |
+| `vis` / `unvis` | `vis [-bc] [file...]` | Encode/decode non-printable binary bytes into visual string escapes. | BSD |
+| `wc` | `wc [-l|-w|-c|-m|-L] [file...]` | Count lines, words, bytes, UTF-8 characters, and max line lengths. | POSIX |
+| `what` | `what [-s] file...` | Extract SCCS identifying version strings matching `@(#)`. | BSD |
+| `xargs` | `xargs [-n n|-I rep] cmd [args...]`| Construct and execute commands from standard input tokens. | POSIX |
+| `yes` | `yes [string]` | Output continuous string (default `y`) until pipe termination. | BSD / POSIX |
 
 ---
 
-## 6. Interactive Shell, Navigation & History
+## 5. Checksums, Cryptography & Archives
 
-### `cd` / `chdir`
-- **Syntax:** `cd [-L|-P] [directory]`
-- **Description:** Changes current working directory. Resolves relative paths via `CDPATH` (semicolon-separated). `cd -` navigates to `OLDPWD`. Accepts `/` and `\` delimiters.
-- **Example:**
-  ```sh
-  cd src/core
-  cd -
-  ```
-
-### `pwd`
-- **Syntax:** `pwd [-L|-P]`
-- **Description:** Prints current working directory. `-L` prints logical path preserving symlinks; `-P` resolves physical filesystem path.
-- **Example:**
-  ```sh
-  pwd -L
-  ```
-
-### `pushd` / `popd` / `dirs`
-- **Syntax:** `pushd directory`, `popd`, `dirs [-c|-v]`
-- **Description:** Manages the in-memory directory stack. `pushd` changes directory and pushes to stack; `popd` pops top directory and navigates to it; `dirs` inspects or clears (`-c`) stack.
-- **Example:**
-  ```sh
-  pushd /c/Windows
-  dirs -v
-  popd
-  ```
-
-### `alias` / `unalias`
-- **Syntax:** `alias [-p] [name[=value]...]`, `unalias [-a] name...`
-- **Description:** Defines or removes command shortcuts. `-p` outputs reusable alias definitions.
-- **Example:**
-  ```sh
-  alias ll="ls -la"
-  alias gs="git status"
-  unalias ll
-  ```
-
-### `type` / `whence` / `which` / `where`
-- **Syntax:** `type cmd`, `whence [-a|-v] cmd`, `which cmd`, `where cmd`
-- **Description:** Inspects command resolution precedence (alias, function, builtin, external binary path in `PATH`).
-- **Example:**
-  ```sh
-  type awk
-  whence -v grep
-  which ksh.exe
-  ```
-
-### `history` / `hist` / `fc` / `r`
-- **Syntax:** `history [-n] [count]`, `r [old=new] [cmd]`
-- **Description:** Displays command history list or re-executes previous commands with substitution.
-- **Example:**
-  ```sh
-  history 20
-  r                      # Re-execute last command
-  r foo=bar 105          # Re-execute #105 replacing foo with bar
-  ```
-
-### `clear` / `cls`
-- **Syntax:** `clear`, `cls`
-- **Description:** Clears the Windows console display buffer and repositions the cursor at `(0,0)`.
-- **Example:**
-  ```sh
-  clear
-  ```
-
-### `help` / `man`
-- **Syntax:** `help [category | command]`, `man [command]`
-- **Description:** Displays categorized built-in help (`scripting`, `coreutils`, `batch`, `all`) or command syntax.
-- **Example:**
-  ```sh
-  help coreutils
-  help grep
-  ```
+| Command | Synopsis | Purpose & Win32 Integration | Origin |
+| :--- | :--- | :--- | :--- |
+| `base64` | `base64 [-d] [file]` | Encode or decode standard RFC 4648 Base64 data. | POSIX / BSD |
+| `cksum` | `cksum [file...]` | Calculate standard POSIX 32-bit CRC checksum and byte size. | POSIX |
+| `gzip` / `gunzip` / `zcat` | `gzip [-d] [-c] [-k] [file...]`| Compress or decompress streams using native DEFLATE compression. | GNU / BSD |
+| `md5` / `md5sum` | `md5 [file...]` | Compute MD5 128-bit cryptographic message digests via Win32 CryptoAPI. | BSD / Linux |
+| `pax` | `pax [-r|-w|-v|-k] [-f archive]`| Portable Archive Interchange tool reading/writing tar and cpio formats. | POSIX |
+| `sha1` / `sha1sum` | `sha1 [file...]` | Compute SHA-1 160-bit message digests via CryptoAPI. | BSD / Linux |
+| `sha256` / `sha256sum`| `sha256 [file...]` | Compute SHA-256 256-bit cryptographic digests via CryptoAPI. | BSD / Linux |
+| `sha384` / `sha384sum`| `sha384 [file...]` | Compute SHA-384 message digests. | BSD / Linux |
+| `sha512` / `sha512sum`| `sha512 [file...]` | Compute SHA-512 cryptographic digests. | BSD / Linux |
+| `sum` | `sum [-r|-s] [file...]` | Compute historical BSD/System V 16-bit checksums and block counts. | BSD |
+| `tar` | `tar [-c|-x|-t] [-v] [-f arch] [-z]`| Standard tape archiver creating and unpacking `.tar` and `.tar.gz` archives. | POSIX / BSD |
+| `uuidgen` | `uuidgen` | Generate random RFC 4122 v4 UUIDs using Win32 `UuidCreate`. | BSD |
 
 ---
 
-## 7. Text Processing & Stream Editing
+## 6. Networking, Sockets & DNS Inspection
 
-### `awk`
-- **Syntax:** `awk [-F fs] [-v var=val] 'program' [file...]`
-- **Description:** Embedded pattern scanning, field parsing, and data processing engine. Supports math functions, regex, associative arrays, built-in variables (`NR`, `NF`, `FS`, `OFS`), and custom functions.
-- **Example:**
-  ```sh
-  awk -F: '{print $1, $3}' /etc/passwd
-  cat server.log | awk '/ERROR/ {count++} END {print count}'
-  ```
-
-### `sed`
-- **Syntax:** `sed [-n] [-e script] [-i[ext]] [file...]`
-- **Description:** Embedded non-interactive stream editor. Supports substitute commands (`s/pat/rep/flags`), address ranges, deletion (`d`), insertion (`i`), appending (`a`), and hold buffer operations.
-- **Example:**
-  ```sh
-  sed -e 's/localhost/127.0.0.1/g' config.json
-  sed -n '10,25p' log.txt
-  ```
-
-### `grep` / `egrep` / `fgrep`
-- **Syntax:** `grep [-i|-v|-c|-l|-n|-E|-F|-r|-o|-q] pattern [file...]`
-- **Description:** Fast text pattern searching using basic, extended (`-E`), or fixed string (`-F`) regex matching across streams or directory trees (`-r`).
-- **Example:**
-  ```sh
-  grep -E "ERROR|FATAL" app.log
-  grep -rn "TODO" src/
-  ```
-
-### `diff`
-- **Syntax:** `diff [-u|-q|-i|-w|-B|-c] file1 file2`
-- **Description:** Compares two files line by line. Outputs unified diffs (`-u`), context diffs (`-c`), or brief status (`-q`).
-- **Example:**
-  ```sh
-  diff -u old.c new.c > changes.patch
-  ```
-
-### `patch`
-- **Syntax:** `patch [-p num] [-R] [-i patchfile]`
-- **Description:** Applies unified diff patches to target source files. `-R` reverses patch.
-- **Example:**
-  ```sh
-  patch -p1 -i changes.patch
-  ```
-
-### `cut`
-- **Syntax:** `cut [-b list] [-c list] [-f list] [-d delim] [file...]`
-- **Description:** Extracts sections from each line of files by byte (`-b`), character (`-c`), or delimited field (`-f`).
-- **Example:**
-  ```sh
-  cut -d: -f1,3 /etc/passwd
-  cut -c1-10 table.txt
-  ```
-
-### `tr`
-- **Syntax:** `tr [-c|-d|-s] string1 [string2]`
-- **Description:** Translates, squeezes (`-s`), or deletes (`-d`) characters from standard input.
-- **Example:**
-  ```sh
-  cat text.txt | tr '[:lower:]' '[:upper:]'
-  cat input.txt | tr -d '\r' > unix.txt
-  ```
-
-### `sort`
-- **Syntax:** `sort [-r|-n|-f|-u|-k field] [file...]`
-- **Description:** Sorts lines of text files. Supports reverse order (`-r`), numeric sorting (`-n`), case-insensitive (`-f`), and unique keys (`-u`).
-- **Example:**
-  ```sh
-  sort -n -k2 data.tsv
-  sort -u words.txt
-  ```
-
-### `uniq`
-- **Syntax:** `uniq [-c|-d|-u|-i] [input [output]]`
-- **Description:** Filters or reports adjacent duplicate lines. `-c` prefixes line counts; `-d` prints only duplicates; `-u` prints only unique lines.
-- **Example:**
-  ```sh
-  sort log.txt | uniq -c | sort -nr
-  ```
-
-### `wc`
-- **Syntax:** `wc [-l|-w|-c|-m|-L] [file...]`
-- **Description:** Counts lines (`-l`), words (`-w`), bytes (`-c`), characters (`-m`), or maximum line length (`-L`).
-- **Example:**
-  ```sh
-  wc -l src/*.c
-  ```
-
-### `head` / `tail`
-- **Syntax:** `head [-n lines | -c bytes] [file...]`, `tail [-n lines | -c bytes | -f] [file...]`
-- **Description:** Outputs the first (`head`) or last (`tail`) part of files. `tail -f` continuously follows appending files.
-- **Example:**
-  ```sh
-  head -n 20 access.log
-  tail -f /var/log/syslog
-  ```
-
-### `tee`
-- **Syntax:** `tee [-a] [file...]`
-- **Description:** Duplicates standard input to standard output and simultaneously writes copies to specified files. `-a` appends.
-- **Example:**
-  ```sh
-  build.sh 2>&1 | tee build.log
-  ```
-
-### `xargs`
-- **Syntax:** `xargs [-n num] [-I replace] [-P maxprocs] [command [initial-args]]`
-- **Description:** Constructs and executes command lines from standard input items.
-- **Example:**
-  ```sh
-  find . -name "*.tmp" | xargs rm -f
-  cat files.txt | xargs -n 1 -I {} cp {} backup/
-  ```
-
-### `paste`
-- **Syntax:** `paste [-s] [-d delimiters] [file...]`
-- **Description:** Merges lines of files sequentially or side-by-side separated by delimiters.
-- **Example:**
-  ```sh
-  paste -d, names.txt emails.txt
-  ```
-
-### `fmt` / `fold`
-- **Syntax:** `fmt [-w width] [file...]`, `fold [-w width] [-s] [file...]`
-- **Description:** Re-formats text paragraphs or breaks long lines to fit specified column width.
-- **Example:**
-  ```sh
-  fmt -w 72 message.txt
-  fold -w 80 -s longline.txt
-  ```
-
-### `csplit` / `split`
-- **Syntax:** `csplit [-f prefix] [-n digits] file pattern...`, `split [-b bytes | -l lines] [file [prefix]]`
-- **Description:** Splits files into pieces based on byte size, line count, or context regex patterns.
-- **Example:**
-  ```sh
-  split -l 1000 bigdata.csv chunk_
-  csplit server.log '/ERROR/' '{*}'
-  ```
-
-### `comm` / `join`
-- **Syntax:** `comm [-123] file1 file2`, `join [-t delim] [-1 field] [-2 field] file1 file2`
-- **Description:** Compares two sorted files line by line (`comm`) or performs relational database-style merges on common fields (`join`).
-- **Example:**
-  ```sh
-  comm -12 sorted1.txt sorted2.txt
-  join -t, -1 1 -2 1 users.csv orders.csv
-  ```
-
-### `expand` / `unexpand`
-- **Syntax:** `expand [-t tabstops] [file...]`, `unexpand [-a] [file...]`
-- **Description:** Converts tabs to spaces (`expand`) or leading spaces back to tabs (`unexpand`).
-- **Example:**
-  ```sh
-  expand -t 4 source.c > expanded.c
-  ```
-
-### `nl`
-- **Syntax:** `nl [-b style] [-s separator] [file...]`
-- **Description:** Numbers lines of files using configurable formatting styles.
-- **Example:**
-  ```sh
-  nl -ba script.sh
-  ```
-
-### `rev` / `tac`
-- **Syntax:** `rev [file...]`, `tac [file...]`
-- **Description:** Reverses lines character-by-character (`rev`) or reverses line order from bottom to top (`tac`).
-- **Example:**
-  ```sh
-  echo "abcdef" | rev         # fedcba
-  tac history.log
-  ```
-
-### `colrm` / `column`
-- **Syntax:** `colrm [start [stop]]`, `column [-t] [-s delim] [file...]`
-- **Description:** Strips columns of characters from lines (`colrm`) or aligns delimited fields into clean terminal tables (`column`).
-- **Example:**
-  ```sh
-  column -t -s: /etc/passwd
-  ```
-
-### `rs`
-- **Syntax:** `rs [-t|-T] [-c c] [-C c] [-w width] [rows [cols]]`
-- **Description:** BSD array reshape and matrix transposition filter.
-- **Example:**
-  ```sh
-  echo "1 2 3 4" | rs -T 2 2
-  ```
-
-### `strings` / `hexdump` / `hd` / `od`
-- **Syntax:** `strings [file...]`, `hexdump [-C] [file...]`, `hd [file...]`, `od [-b|-c|-d|-x] [file...]`
-- **Description:** Dumps file bytes in hexadecimal, octal, or decimal formats, or extracts printable ASCII strings from binaries.
-- **Example:**
-  ```sh
-  strings ksh.exe | grep "NT"
-  hexdump -C binary.dat | head -n 10
-  ```
-
-### `dos2unix` / `unix2dos`
-- **Syntax:** `dos2unix [file...]`, `unix2dos [file...]`
-- **Description:** Converts CRLF (Windows) and LF (Unix) line endings directly in-place.
-- **Example:**
-  ```sh
-  dos2unix build.sh
-  ```
-
-### `lam` / `look`
-- **Syntax:** `lam [-t term] [-s del] file...`, `look [-df] prefix [file]`
-- **Description:** Laminates files side-by-side (`lam`) or searches dictionary/sorted file for words starting with `prefix` (`look`).
-- **Example:**
-  ```sh
-  look "apple" words.txt
-  lam file1.txt file2.txt
-  ```
-
-### `vis` / `unvis`
-- **Syntax:** `vis [file...]`, `unvis [file...]`
-- **Description:** Encodes non-printable characters into visual representation, or restores visual representations back to binary data.
-- **Example:**
-  ```sh
-  vis raw_stream.bin
-  ```
-
-### `apply`
-- **Syntax:** `apply [-a char] [-n] command arg...`
-- **Description:** Applies command to successive sets of arguments.
-- **Example:**
-  ```sh
-  apply "echo File:" *.txt
-  ```
-
-### `pr` / `banner` / `col` / `ul`
-- **Syntax:** `pr [file...]`, `banner text...`, `col [file...]`, `ul [file...]`
-- **Description:** Text presentation tools: paginates text for printing (`pr`), generates large block letters (`banner`), removes reverse line feeds (`col`), and translates terminal underlines (`ul`).
-- **Example:**
-  ```sh
-  banner "READY"
-  ```
+| Command | Synopsis | Purpose & Win32 Integration | Origin |
+| :--- | :--- | :--- | :--- |
+| `arp` | `arp [-a] [-n] [ip]` | Inspect and query kernel IPv4 ARP cache via `GetIpNetTable2`. | BSD |
+| `curl` | `curl [-s] [-o file] [-H hdr] URL`| Fetch HTTP/HTTPS resources using native WinINet/WinHTTP. | Built-in |
+| `devinfo` | `devinfo [-ruv] [-p dev]` | Inspect hardware device tree and resource mappings via SetupAPI. | BSD |
+| `drill` / `dig` | `drill [-t type] [-x] [-q] name` | Advanced DNS query engine for `A`, `AAAA`, `MX`, `TXT`, `SRV`, `NS`, `PTR` via `DnsQuery_W`. | BSD / BIND |
+| `getent` | `getent database [key...]` | Query administrative databases (`passwd`, `group`, `hosts`, `services`). | BSD / Linux |
+| `host` | `host [-t type] name` | Simple DNS lookup utility resolving domain and host addresses. | BSD |
+| `hostname` | `hostname [name]` | Query or configure local host workstation name (`GetComputerNameW`). | BSD |
+| `ifconfig` | `ifconfig [-a] [interface]` | Display network interface configuration and IP addresses via IP Helper. | BSD |
+| `nc` / `netcat` | `nc [-46klnuvz] [-w s] host port`| OpenBSD Netcat: arbitrary TCP/UDP network connections and port listeners. | OpenBSD |
+| `netstat` | `netstat [-an] [-p proto] [-r]` | Display network status, routing tables, and active sockets. | BSD |
+| `ping` | `ping [-c n] [-w ms] [-s size] host`| Send ICMP ECHO_REQUEST packets using native `IcmpSendEcho`. | BSD |
+| `sockstat` | `sockstat [-46clqU] [-p ports]` | List open network sockets and owning process PIDs via `GetExtendedTcpTable`.| BSD |
+| `traceroute` / `tracert`| `traceroute [-m hops] host` | Trace route hops to network destinations with TTL increments. | BSD |
+| `wget` | `wget [-q] [-O file] URL` | Simple web resource downloader over HTTP/HTTPS. | Built-in |
+| `whois` | `whois [-h host] query` | Query RFC 3912 domain registration and IP assignments. | BSD |
 
 ---
 
-## 8. Filesystem Operations & Metadata
+## 7. Terminal Formatting, Console & System Metrics
 
-### `ls`
-- **Syntax:** `ls [-a|-l|-h|-r|-t|-S|-1|-d|-F] [path...]`
-- **Description:** Lists directory contents with permissions, size, modification times, and attributes. Supports POSIX long format (`-l`) and human-readable sizes (`-h`).
-- **Example:**
-  ```sh
-  ls -lah src/
-  ```
-
-### `cp`
-- **Syntax:** `cp [-r|-R|-f|-p|-v] source... destination`
-- **Description:** Copies files or directory trees (`-r`). Preserves timestamps and attributes (`-p`).
-- **Example:**
-  ```sh
-  cp -rp src/ backup/src_backup/
-  ```
-
-### `mv`
-- **Syntax:** `mv [-f|-n|-v] source... destination`
-- **Description:** Moves or renames files and directories.
-- **Example:**
-  ```sh
-  mv old_name.txt new_name.txt
-  ```
-
-### `rm` / `unlink`
-- **Syntax:** `rm [-r|-R|-f|-v|-d] file...`, `unlink file`
-- **Description:** Removes files or directories (`-r`). Force flag (`-f`) ignores missing files.
-- **Example:**
-  ```sh
-  rm -rf temp_dir/
-  ```
-
-### `mkdir` / `rmdir`
-- **Syntax:** `mkdir [-p] [-m mode] dir...`, `rmdir dir...`
-- **Description:** Creates directories (including intermediate parents `-p`) or deletes empty directories.
-- **Example:**
-  ```sh
-  mkdir -p build/obj/x64
-  ```
-
-### `touch`
-- **Syntax:** `touch [-a|-m|-c|-r ref] file...`
-- **Description:** Updates file access and modification timestamps to the current time, or creates empty file if missing.
-- **Example:**
-  ```sh
-  touch build.timestamp
-  ```
-
-### `ln` / `link`
-- **Syntax:** `ln [-s|-f|-v] target [linkname]`, `link old new`
-- **Description:** Creates hard links or Windows symbolic links (`-s`) and directory junctions via native Win32 APIs.
-- **Example:**
-  ```sh
-  ln -s target_file.txt symlink.txt
-  ```
-
-### `chmod` / `chown` / `chflags`
-- **Syntax:** `chmod [-R] mode file...`, `chown [-R] user[:group] file...`, `chflags [-R] flags file...`
-- **Description:** Modifies Win32 file attributes and security descriptors. Maps read-only, hidden, archive, and system flags.
-- **Example:**
-  ```sh
-  chmod 755 build.sh
-  chflags hidden secret.key
-  ```
-
-### `find`
-- **Syntax:** `find [path...] [expression]`
-- **Description:** Searches directory trees matching criteria: `-name`, `-type [f|d|l]`, `-size`, `-mtime`, `-print`, `-exec cmd {} +`.
-- **Example:**
-  ```sh
-  find src/ -name "*.c" -exec wc -l {} +
-  find . -type f -size +10M
-  ```
-
-### `stat` / `file`
-- **Syntax:** `stat [-f fmt] [file...]`, `file [file...]`
-- **Description:** Queries detailed NTFS file metadata (size, allocation, attributes, creation/access timestamps) or inspects magic bytes to detect file MIME type.
-- **Example:**
-  ```sh
-  stat ksh.exe
-  file archive.tar.gz
-  ```
-
-### `basename` / `dirname`
-- **Syntax:** `basename path [suffix]`, `dirname path`
-- **Description:** Strips leading directory path from filename (`basename`) or returns parent directory component (`dirname`).
-- **Example:**
-  ```sh
-  basename /c/Users/Administrator/notes.txt .txt  # notes
-  dirname /c/Users/Administrator/notes.txt       # /c/Users/Administrator
-  ```
-
-### `readlink` / `realpath`
-- **Syntax:** `readlink [-f] file`, `realpath [path...]`
-- **Description:** Prints symlink target or resolves absolute canonical Windows path.
-- **Example:**
-  ```sh
-  realpath ./bin/../src/
-  ```
-
-### `mktemp`
-- **Syntax:** `mktemp [-d|-u] [template]`
-- **Description:** Safely creates unique temporary files or directories (`-d`) in `%TEMP%`.
-- **Example:**
-  ```sh
-  temp=$(mktemp /tmp/build.XXXXXX)
-  ```
-
-### `install`
-- **Syntax:** `install [-d] [-m mode] source... destination`
-- **Description:** Copies files and sets attributes, or creates destination directory trees (`-d`).
-- **Example:**
-  ```sh
-  install -d /bin
-  install -m 755 ksh.exe /bin/ksh.exe
-  ```
-
-### `truncate`
-- **Syntax:** `truncate -s size file...`
-- **Description:** Shrinks or extends files to specified size (supports `K`, `M`, `G` suffixes).
-- **Example:**
-  ```sh
-  truncate -s 10M sparse.img
-  ```
-
-### `dd`
-- **Syntax:** `dd [if=in] [of=out] [bs=size] [count=n] [status=none]`
-- **Description:** Converts and copies data blocks between streams and files.
-- **Example:**
-  ```sh
-  dd if=/dev/zero of=test.img bs=1M count=10
-  ```
-
-### `sync`
-- **Syntax:** `sync`
-- **Description:** Flushes all buffered filesystem writes to disk across all drives.
-- **Example:**
-  ```sh
-  sync
-  ```
-
-### `du` / `df`
-- **Syntax:** `du [-a|-h|-s] [path...]`, `df [-h] [drive...]`
-- **Description:** Reports disk space used by directories (`du`) or free disk volume capacity (`df`).
-- **Example:**
-  ```sh
-  du -sh src/
-  df -h C:
-  ```
-
-### `srm` / `shred`
-- **Syntax:** `srm [-f|-z] file...`, `shred [-f|-z|-n passes] file...`
-- **Description:** Securely destroys sensitive files by overwriting data blocks with random passes before unlinking.
-- **Example:**
-  ```sh
-  shred -z -n 3 credentials.key
-  ```
-
-### `what`
-- **Syntax:** `what [-s] file...`
-- **Description:** Scans files for SCCS identification strings matching `@(#)`.
-- **Example:**
-  ```sh
-  what ksh.exe
-  ```
+| Command | Synopsis | Purpose & Win32 Integration | Origin |
+| :--- | :--- | :--- | :--- |
+| `banner` | `banner string...` | Render large ASCII art banners in terminal. | BSD |
+| `cal` | `cal [month] [year]` | Display formatted calendar layout. | BSD |
+| `clip` / `pbcopy` | `clip` / `pbcopy` | Copy standard input text into the Windows Clipboard (`OpenClipboard`). | Win / BSD |
+| `cls` / `clear` | `cls` / `clear` | Clear terminal screen buffer. | Win / BSD |
+| `factor` | `factor [number...]` | Print prime factorization of integer numbers. | BSD |
+| `free` | `free [-m|-g|-h]` | Query free, used, and total physical RAM via `GlobalMemoryStatusEx`. | Linux |
+| `iostat` | `iostat [-dx] [interval [count]]`| Real-time disk I/O throughput and transfer monitor via DeviceIoControl. | BSD |
+| `leave` | `leave [[+]hhmm]` | Set departure reminder alarm to alert terminal. | BSD |
+| `logger` | `logger [-i|-s|-p pri|-t tag] msg`| Log messages to Windows Event Log (`ReportEventW`) or remote syslog. | BSD |
+| `mode` | `mode [con:] [cols=c] [lines=l]`| Query or configure console window dimensions. | Windows |
+| `nproc` | `nproc` | Query number of available processing units (`GetSystemInfo`). | GNU / BSD |
+| `pbpaste` | `pbpaste` | Retrieve and print contents of Windows Clipboard to stdout. | macOS / BSD |
+| `stty` / `tty` | `stty` / `tty` | Query console dimensions and terminal characteristics. | POSIX |
+| `sysctl` | `sysctl [-a] [-n] [name...]` | Inspect Windows NT system metrics (CPU, page size, memory, NT kernel version).| BSD |
+| `systeminfo` | `systeminfo` | Query system OS configuration and hardware summary. | Windows |
+| `top` | `top [-bcHiS1] [-d s] [-E scale] [-n N] [-o f] [-p pid] [-u user] [-w cols]` | Real-time flicker-free interactive process, CPU, and memory monitor. | Linux / BSD |
+| `tput` | `tput cap [args...]` | Control cursor positioning, colors, text styles, and terminal geometry. | BSD / curses |
+| `uname` | `uname [-a|-s|-r|-m|-v]` | Display system operating system, node name, architecture, and kernel build. | POSIX |
+| `uptime` | `uptime` | Display system boot time and uptime elapsed via `GetTickCount64`. | BSD |
+| `vmstat` | `vmstat [interval [count]]` | Display memory commit, paging, and CPU usage statistics. | BSD |
+| `watch` | `watch [-n sec] cmd...` | Periodically run command and refresh terminal display. | Linux |
 
 ---
 
-## 9. Archive & Compression
+## 8. Windows CMD & Batch Compatibility Built-ins
 
-### `tar`
-- **Syntax:** `tar [-c|-x|-t] [-v] [-f archive] [-z] [-C directory] [files...]`
-- **Description:** Built-in Tape Archiver utility: creates (`-c`), extracts (`-x`), or lists (`-t`) standard POSIX `.tar` and `.tar.gz` (`-z`) archives without external dependencies.
-- **Example:**
-  ```sh
-  tar -cvzf backup.tar.gz src/ include/
-  tar -xvzf backup.tar.gz -C output/
-  tar -tvf backup.tar.gz
-  ```
+`ntksh` embeds a native interpreter for Windows CMD commands and `.bat` / `.cmd` scripts.
 
-### `pax`
-- **Syntax:** `pax [-r|-w|-v] [-f archive] [files...]`
-- **Description:** Portable Archive Interchange utility; reads, writes, and lists tar/cpio archive streams.
-- **Example:**
-  ```sh
-  pax -w -f backup.pax src/
-  ```
-
-### `gzip` / `gunzip` / `zcat`
-- **Syntax:** `gzip [-d|-c|-f] [file...]`, `gunzip [file...]`, `zcat [file...]`
-- **Description:** Compresses or decompresses streams and files using Deflate/Gzip compression.
-- **Example:**
-  ```sh
-  gzip -c server.log > server.log.gz
-  zcat server.log.gz | grep "FATAL"
-  ```
-
----
-
-## 10. Cryptography & Message Digests
-
-### `sha256` / `sha256sum`
-- **Syntax:** `sha256 [file...]`, `sha256sum [-c] [file...]`
-- **Description:** Computes and verifies SHA-256 cryptographic digests using native Windows CryptoAPI / CNG hardware-accelerated algorithms.
-- **Example:**
-  ```sh
-  sha256sum ksh.exe
-  sha256sum -c checksums.txt
-  ```
-
-### `md5` / `md5sum`
-- **Syntax:** `md5 [file...]`, `md5sum [-c] [file...]`
-- **Description:** Computes and verifies MD5 checksums.
-- **Example:**
-  ```sh
-  md5sum data.zip
-  ```
-
-### `sha1` / `sha1sum` / `sha384` / `sha512`
-- **Syntax:** `sha1sum file...`, `sha384sum file...`, `sha512sum file...`
-- **Description:** Computes SHA-1, SHA-384, or SHA-512 cryptographic digests.
-- **Example:**
-  ```sh
-  sha512sum release.iso
-  ```
-
-### `cksum` / `sum`
-- **Syntax:** `cksum [file...]`, `sum [-r|-s] [file...]`
-- **Description:** Computes POSIX standard 32-bit CRC checksum (`cksum`) or historic BSD/SysV block checksums (`sum`).
-- **Example:**
-  ```sh
-  cksum document.pdf
-  ```
-
-### `base64`
-- **Syntax:** `base64 [-d] [input [output]]`
-- **Description:** Base64 encodes or decodes (`-d`) streams or files.
-- **Example:**
-  ```sh
-  base64 image.png > image.b64
-  base64 -d image.b64 > restored.png
-  ```
-
-### `caesar` / `rot13`
-- **Syntax:** `caesar [rot]`, `rot13`
-- **Description:** Encrypts or decrypts Caesar rotation ciphers (ROT13) or performs statistical frequency cryptanalysis.
-- **Example:**
-  ```sh
-  echo "Uryyb Jbeyq" | rot13
-  ```
-
----
-
-## 11. Networking & Diagnostics
-
-### `curl`
-- **Syntax:** `curl [-s] [-o file] [-O] [-H header] [-X method] [-d data] [-L] URL`
-- **Description:** Transfers data over HTTP/HTTPS/FTP via native Windows WinHTTP/SChannel APIs with SSL/TLS validation. Supports custom headers, POST data, and redirect following (`-L`).
-- **Example:**
-  ```sh
-  curl -s https://api.github.com/users/octocat
-  curl -o download.zip -L https://example.com/file.zip
-  ```
-
-### `wget`
-- **Syntax:** `wget [-q] [-O output] URL`
-- **Description:** Downloads files over HTTP/HTTPS.
-- **Example:**
-  ```sh
-  wget -O package.tgz https://example.com/package.tgz
-  ```
-
-### `nc` / `netcat`
-- **Syntax:** `nc [-46klnuvz] [-w timeout] [-p port] [host] [port]`
-- **Description:** Built-in OpenBSD Netcat implementation for Windows. Creates arbitrary TCP/UDP outbound connections and listener sockets.
-- **Example:**
-  ```sh
-  nc -zv 127.0.0.1 80 443 8080      # Port scan
-  nc -l -p 9000 > received.dat       # File receiver listener
-  ```
-
-### `ping`
-- **Syntax:** `ping [-c count] [-w timeout_ms] host`
-- **Description:** Sends ICMP ECHO_REQUEST packets to network hosts using native Win32 `Iphlpapi` calls.
-- **Example:**
-  ```sh
-  ping -c 4 8.8.8.8
-  ```
-
-### `traceroute` / `tracert`
-- **Syntax:** `traceroute [-m max_hops] host`
-- **Description:** Traces network hop route to a remote destination with round-trip latency measurements.
-- **Example:**
-  ```sh
-  traceroute google.com
-  ```
-
-### `host`
-- **Syntax:** `host [-t type] name`
-- **Description:** Resolves DNS records (`A`, `AAAA`, `MX`, `TXT`, `CNAME`) for domain names and IP addresses.
-- **Example:**
-  ```sh
-  host google.com
-  host -t MX github.com
-  ```
-
-### `whois`
-- **Syntax:** `whois [-h server] query`
-- **Description:** Queries RFC 3912 WHOIS directory databases for domain registrations and ASN blocks.
-- **Example:**
-  ```sh
-  whois example.com
-  ```
-
-### `ifconfig`
-- **Syntax:** `ifconfig [-adlmuv] [interface]`
-- **Description:** BSD-style network interface inspection; displays IP addresses, MAC addresses, MTU, gateway, and adapter flags.
-- **Example:**
-  ```sh
-  ifconfig
-  ```
-
-### `netstat`
-- **Syntax:** `netstat [-46alnv] [-p proto]`
-- **Description:** Displays active TCP/UDP network connections, routing tables, and interface statistics.
-- **Example:**
-  ```sh
-  netstat -an
-  ```
-
-### `sockstat`
-- **Syntax:** `sockstat [-46clqU] [-p ports]`
-- **Description:** Displays open internet sockets and the owning process names/PIDs.
-- **Example:**
-  ```sh
-  sockstat -4 -l
-  ```
-
-### `arp`
-- **Syntax:** `arp [-a] [-n] [ip]`
-- **Description:** Inspects and queries kernel IPv4 ARP neighbor cache tables.
-- **Example:**
-  ```sh
-  arp -a
-  ```
-
----
-
-## 12. System Information & Process Inspection
-
-### `ps` / `pgrep`
-- **Syntax:** `ps [-a|-e|-f|-u user]`, `pgrep [-f] pattern`
-- **Description:** Takes snapshot of current running Windows processes, PIDs, session IDs, and command lines.
-- **Example:**
-  ```sh
-  ps -ef | grep ksh
-  pgrep chrome
-  ```
-
-### `uname` / `hostname`
-- **Syntax:** `uname [-a|-s|-n|-r|-m]`, `hostname`
-- **Description:** Prints operating system name, Windows NT build version, machine architecture (`x86_64`), and computer hostname.
-- **Example:**
-  ```sh
-  uname -a
-  ```
-
-### `whoami` / `id` / `logname`
-- **Syntax:** `whoami`, `id`, `logname`
-- **Description:** Prints current Windows user account, SID, primary group, and elevated token privileges.
-- **Example:**
-  ```sh
-  id
-  whoami
-  ```
-
-### `uptime` / `free` / `nproc`
-- **Syntax:** `uptime`, `free [-h]`, `nproc`
-- **Description:** Reports Windows system uptime, total and available physical RAM/pagefile capacity, and online processor count.
-- **Example:**
-  ```sh
-  uptime
-  free -h
-  nproc
-  ```
-
-### `vmstat` / `iostat`
-- **Syntax:** `vmstat [-s] [interval [count]]`, `iostat [-dx] [interval]`
-- **Description:** Real-time system performance monitors: virtual memory/paging statistics (`vmstat`) and drive I/O throughput (`iostat`).
-- **Example:**
-  ```sh
-  vmstat 2 5
-  ```
-
-### `sysctl`
-- **Syntax:** `sysctl [-a] [name...]`
-- **Description:** Queries kernel and hardware parameters (CPU model, clock frequency, RAM, page size).
-- **Example:**
-  ```sh
-  sysctl -a
-  ```
-
-### `nice` / `renice`
-- **Syntax:** `nice [-n priority] command`, `renice [-n priority] -p pid`
-- **Description:** Executes commands or modifies running processes with altered Win32 priority classes (`IDLE`, `BELOW_NORMAL`, `NORMAL`, `ABOVE_NORMAL`, `HIGH`).
-- **Example:**
-  ```sh
-  nice -n 10 make -j8
-  renice -n 5 -p 1234
-  ```
-
-### `nohup` / `daemon`
-- **Syntax:** `nohup command [args...]`, `daemon [-fr] [-p pidfile] command...`
-- **Description:** Runs commands immune to terminal hangups (`nohup`) or detaches background daemon processes with optional process supervision (`daemon`).
-- **Example:**
-  ```sh
-  nohup ./server > server.log 2>&1 &
-  ```
-
-### `lockf`
-- **Syntax:** `lockf [-kns] [-t seconds] file command [args...]`
-- **Description:** Executes command while acquiring and holding an exclusive advisory lock on `file`.
-- **Example:**
-  ```sh
-  lockf /tmp/deploy.lock ./deploy.sh
-  ```
-
-### `timeout`
-- **Syntax:** `timeout seconds command [args...]`
-- **Description:** Runs command and terminates it if it is still executing after `seconds`.
-- **Example:**
-  ```sh
-  timeout 10 ping 192.168.1.1
-  ```
-
-### `watch`
-- **Syntax:** `watch [-n seconds] command`
-- **Description:** Periodically executes command fullscreen to monitor changes over time.
-- **Example:**
-  ```sh
-  watch -n 2 "ps | grep ksh"
-  ```
-
-### `pbcopy` / `pbpaste` / `clip`
-- **Syntax:** `pbcopy`, `pbpaste`, `clip`
-- **Description:** Direct integration with the Windows system clipboard. `pbcopy`/`clip` writes stdin to clipboard; `pbpaste` prints clipboard content to stdout.
-- **Example:**
-  ```sh
-  cat file.txt | pbcopy
-  pbpaste > copy.txt
-  ```
-
-### `uuidgen`
-- **Syntax:** `uuidgen`
-- **Description:** Generates unique RFC 4122 Version 4 UUIDs using system cryptographic entropy.
-- **Example:**
-  ```sh
-  uuidgen
-  ```
-
-### `date` / `cal` / `time`
-- **Syntax:** `date [+format]`, `cal [[month] year]`, `time command`
-- **Description:** Displays or formats calendar date/time, renders monthly calendars, or benchmarks elapsed process execution time.
-- **Example:**
-  ```sh
-  date +"%Y-%m-%d %H:%M:%S"
-  cal 2026
-  time make
-  ```
-
-### `factor` / `seq` / `jot` / `shuf`
-- **Syntax:** `factor [num...]`, `seq [first [step]] last`, `jot count [start]`, `shuf [file]`
-- **Description:** Math generators: prime factorization (`factor`), numeric sequences (`seq`), random/continuous sequence generator (`jot`), or random permutation line shuffle (`shuf`).
-- **Example:**
-  ```sh
-  seq 1 2 10              # 1 3 5 7 9
-  factor 123456
-  shuf names.txt
-  ```
-
-### `sleep` / `pause` / `leave`
-- **Syntax:** `sleep seconds`, `pause`, `leave [[+]hhmm]`
-- **Description:** Suspends execution for specified seconds, waits for a key press (`pause`), or sets departure alert timer (`leave`).
-- **Example:**
-  ```sh
-  sleep 2.5
-  pause
-  ```
-
----
-
-## 13. Windows Batch & CMD Built-in Suite
-
-ntksh embeds a complete native in-process Windows Batch interpreter:
-
-| Command | Syntax | Description |
+| Command | Synopsis | Purpose & Win32 Integration |
 | :--- | :--- | :--- |
-| `dir` | `dir [/w] [/s] [/b] [/o:sort] [path]` | Lists files using Windows FindFile APIs and formatting. |
-| `copy` | `copy [/A\|/B] [/V] [/Y\|/-Y] src dst` | Copies files with verification and binary/ASCII modes. |
-| `move` | `move [/Y\|/-Y] src dst` | Moves files or renames directories across drives. |
-| `del` / `erase` | `del [/P] [/F] [/S] [/Q] [/A:attrs] files` | Deletes files with optional attribute filtering. |
-| `md` / `mkdir` | `md [path]` | Creates directories and intermediate folders. |
-| `rd` / `rmdir` | `rd [/S] [/Q] [path]` | Removes directory trees recursively. |
-| `ren` / `rename` | `ren oldname newname` | Renames files or directories. |
-| `replace` | `replace [/A] [/P] [/R] [/S] [/U] src dir` | Replaces or updates files in target directory. |
-| `attrib` | `attrib [+/-R] [+/-A] [+/-S] [+/-H] [/S /D]` | Displays or modifies NTFS file attributes. |
-| `tree` | `tree [/F] [/A] [path]` | Renders graphical ASCII tree of directories and files. |
-| `assoc` | `assoc [.ext[=fileType]]` | Queries or sets file extension associations. |
-| `ftype` | `ftype [fileType[=openCommandString]]` | Queries or modifies open verbs for file types. |
-| `findstr` | `findstr [/S] [/I] [/R] [/C:str] pattern files` | Searches strings and regular expressions in files. |
-| `fc` | `fc [/B] [/L] [/C] file1 file2` | Compares files in binary (`/B`) or text (`/L`) mode. |
-| `mklink` | `mklink [/D\|/H\|/J] link target` | Creates directory links, hard links, or NTFS junctions. |
-| `subst` | `subst [drive: path] [/D]` | Associates a path with virtual drive letter. |
-| `chcp` | `chcp [nnn]` | Displays or sets console code page (e.g. `65001` for UTF-8). |
-| `choice` | `choice [/C choices] [/N] [/M prompt]` | Prompts user for a single-key interactive choice. |
-| `color` | `color [attr]` | Sets console foreground and background colors. |
-| `doskey` | `doskey [/history] [macro=text]` | Manages command line macros and command recall. |
-| `mode` | `mode [cols=c lines=n]` | Configures console screen buffer dimensions. |
-| `more` | `more [/C] [/P] [/S] [file...]` | Paginates output one screen at a time. |
-| `path` | `path [[drive:]path[;...]]` | Displays or modifies command search path. |
-| `prompt` | `prompt [text]` | Configures Windows command prompt formatting. |
-| `title` | `title string` | Sets the Windows console window title bar text. |
-| `ver` | `ver` | Displays Windows NT operating system version string. |
-| `verify` | `verify [ON\|OFF]` | Toggles disk write verification flag. |
-| `vol` | `vol [drive:]` | Displays disk volume label and serial number. |
-| `break` | `break [ON\|OFF]` | Toggles extended Ctrl+C checking in batch scripts. |
-| `tasklist` | `tasklist [/FO fmt] [/NH]` | Enumerates running Windows processes and services. |
-| `taskkill` | `taskkill [/F] [/PID pid \| /IM imagename]` | Terminates running Windows tasks by name or PID. |
-| `systeminfo` | `systeminfo` | Displays detailed OS configuration and hardware metrics. |
-| `shutdown` | `shutdown [/s\|/r\|/a] [/t sec]` | Initiates shutdown, restart, or aborts pending shutdown. |
+| `assoc` | `assoc [.ext[=fileType]]` | Query or modify file extension associations in `HKEY_CLASSES_ROOT`. |
+| `attrib` | `attrib [+/-R|A|S|H] [/S /D] file`| Query or toggle Read-Only, Archive, System, and Hidden attributes. |
+| `break` | `break [ON\|OFF]` | Toggle batch break checking. |
+| `choice` | `choice [/C choices] [/M text]` | Prompt user for single-key input selection and return ERRORLEVEL index. |
+| `color` | `color [attr]` | Set console foreground and background colors using standard 2-hex digit attribute. |
+| `copy` | `copy [/Y\|/-Y] [/B] src dst` | Windows CMD file copy semantics with wildcards. |
+| `del` / `erase` | `del [/F] [/S] [/Q] file...` | Delete files matching Windows patterns. |
+| `dir` | `dir [/W] [/B] [/S] [path]` | Directory listing formatted with Windows attributes, sizes, and file dates. |
+| `doskey` | `doskey [macro=text]` | Create or list command-line macros. |
+| `ftype` | `ftype [fileType[=openCmd]]` | Query or modify open commands associated with file types in registry. |
+| `md` / `mkdir` | `md [path...]` | Create directories using CMD syntax. |
+| `mklink` | `mklink [/D \| /H \| /J] link target`| Create symbolic links, hard links, or directory junctions (`/J`). |
+| `more` | `more [file...]` | Paginate output screen by screen. |
+| `move` | `move [/Y\|/-Y] src dst` | Move files or directories using CMD rules. |
+| `path` | `path [dir1;dir2...]` | Display or set the system search `PATH`. |
+| `pause` | `pause` | Suspend batch script with `Press any key to continue . . .` prompt. |
+| `prompt` | `prompt [text]` | Customize shell prompt using `$P$G` style tokens. |
+| `rd` / `rmdir` | `rd [/S] [/Q] dir...` | Remove directories and subdirectories. |
+| `ren` / `rename` | `ren oldname newname` | Rename files using standard Windows pattern replacement. |
+| `replace` | `replace [/A\|/R\|/U] src dst` | Replace or add files in destination directory. |
+| `start` | `start ["title"] [/B\|/MAX\|/MIN] cmd`| Launch program or open document/URL in independent process window. |
+| `subst` | `subst [drive: path \| /D]` | Associate virtual drive letter with local path (`DefineDosDeviceW`). |
+| `title` | `title [string]` | Set the console window title bar string (`SetConsoleTitleW`). |
+| `tree` | `tree [/F] [/A] [path]` | Graphically display directory folder structure using ASCII characters. |
+| `ver` / `version` | `ver` / `version` | Display shell version and Windows NT build information. |
+| `vol` | `vol [drive:]` | Display disk volume label and serial number via `GetVolumeInformationW`. |
 
 ---
 
-## 14. Dynamic Module & Extension System
+## 9. Recently Added BSD Power Tools
 
-### `module`
-- **Syntax:** `module <load|unload|import|list> [args...]`
-- **Description:** Modern runtime extension and plugin manager:
-  - `module load <path/to/plugin.dll>`: Loads compiled native C/C++ extension and registers custom built-ins into the active shell.
-  - `module unload <name>`: Unregisters built-ins and unloads DLL.
-  - `module list`: Displays all loaded modules and their exported dynamic built-ins.
-  - `module import <package>`: Searches `KSH_MODULE_PATH` for `<package>.ksh` and sources it into the shell environment.
-- **Example:**
-  ```sh
-  module load ./sample_module.dll
-  sample_hello "World"
-  module list
-  module unload sample_module
+The following 6 built-ins were introduced to solve specific developer, administrator, and automation challenges on Windows NT:
 
-  export KSH_MODULE_PATH="modules;/usr/lib/ksh"
-  module import math_pkg
-  ```
+### `fuser` — Process & File Lock Detective
+* **Usage**: `fuser [-c | -f] [-k] [-s] [-u] [-m] file ...`
+* **Description**: Queries the Win32 **Restart Manager API** (`RmGetList`) to pinpoint which process or service holds open locks or handles preventing file deletion, renaming, or compilation.
+* **Flags**:
+  * `-k`: Kill the locking process (`TerminateProcess`).
+  * `-u`: Print process executable name alongside PID (e.g. `1234(devenv.exe)`).
+  * `-s`: Silent; suppresses stdout, returns exit code 0 if locked, 1 if free.
+
+### `logger` — Windows Event Log & Syslog Integration
+* **Usage**: `logger [-i] [-s] [-p pri] [-t tag] [-h host] [-P port] [message ...]`
+* **Description**: Writes system log messages directly to the **Windows Application Event Log** (visible in Event Viewer `eventvwr.msc`), or dispatches RFC 5424 UDP datagrams to centralized syslog daemons.
+* **Flags**:
+  * `-i`: Log current PID with each message.
+  * `-s`: Echo message to `stderr` in addition to logging.
+  * `-p pri`: Facility and level (`user.info`, `user.err`, `daemon.crit`).
+  * `-t tag`: Prepend custom tag (default `ntksh`).
+  * `-h host`: Stream to remote syslog host over UDP port 514 (`-P`).
+
+### `envsubst` — Configuration Template Interpolator
+* **Usage**: `envsubst [SHELL-FORMAT] [file ...]`
+* **Description**: Safe template expansion engine for `.env`, YAML, and JSON files without executing arbitrary code. Substitutes `$VAR` and `${VAR}` with environment variable values.
+* **Flags**:
+  * `SHELL-FORMAT`: Restricts substitution strictly to variables mentioned in the format string (e.g. `envsubst '$PORT $HOST' < in.yaml > out.yaml`), leaving all other tokens untouched.
+
+### `tput` — Terminal & Cursor Control
+* **Usage**: `tput [-T term] capname [params ...]`
+* **Description**: Terminal formatting utility supporting cursor positioning, colorization, attribute reset, and console geometry inspection.
+* **Capabilities**:
+  * `clear` / `home`: Clear screen or move cursor to top-left.
+  * `cup row col`: Position cursor at 0-indexed row and column.
+  * `bold`, `dim`, `smso`/`rmso` (standout), `smul`/`rmul` (underline), `rev`, `blink`.
+  * `sgr0` / `reset`: Reset all text formatting attributes.
+  * `setaf n` / `setab n`: Set ANSI foreground/background color (0-255).
+  * `lines` / `cols`: Output terminal window height or width as integer.
+
+### `mkfifo` — Win32 Named Pipe Creator
+* **Usage**: `mkfifo [-m mode] path ...`
+* **Description**: Creates bidirectional Win32 Named Pipes (`\\.\pipe\ntksh_*` or custom pipe paths) for asynchronous inter-process communication between scripts, background subshells, and external tools.
+
+### `drill` / `dig` — Advanced DNS Record Inspector
+* **Usage**: `drill [-p port] [-t type] [-x] [-q] name [type]` (alias: `dig`)
+* **Description**: High-speed, in-process DNS inspection engine leveraging Windows `DnsQuery_W` to query arbitrary resource records without launching `nslookup.exe`.
+* **Record Types**: `A`, `AAAA`, `MX`, `TXT`, `SRV`, `NS`, `CNAME`, `SOA`, `PTR`, `ANY`.
+* **Flags**:
+  * `-x`: Perform reverse DNS pointer lookup on IPv4/IPv6 address.
+  * `-q`: Quiet mode (outputs only resolved record values).
+
+### `sponge` — Stream Soak & Atomic Pipeline Overwrite
+* **Usage**: `sponge [-a] [file]`
+* **Description**: Buffers all standard input before opening and writing to the destination file. Solves Windows `ERROR_SHARING_VIOLATION` lock collisions and eliminates accidental file truncation when reading and writing to the same file in a pipeline.
+* **Flags**:
+  * `-a`: Append to target file rather than atomically replacing it.
+
+### `pedump` / `readpe` — Windows PE/COFF Binary & Header Inspector
+* **Usage**: `pedump [-h] [-s] [-i] [-e] [-a] file ...` (alias: `readpe`)
+* **Description**: BSD `readelf`/`objdump` equivalent for Windows. Inspects portable executable (`.exe`, `.dll`, `.sys`) headers, machine architectures, sections, and import/export symbol tables directly without Visual Studio's `dumpbin.exe`.
+* **Flags**:
+  * `-h`: Output PE header, machine architecture (AMD64, ARM64, I386), subsystem (Console, GUI), entry point, and ASLR/DEP mitigations.
+  * `-s`: Output section table (`.text`, `.rdata`, `.data`, `.pdata`) with memory bounds and access characteristics.
+  * `-i`: List all imported DLLs and imported API functions/hints.
+  * `-e`: List exported DLL functions, ordinals, and names.
+  * `-a`: Output all headers, sections, imports, and exports.
+
+### `arping` — ARP-Level Host Discovery & Reachability
+* **Usage**: `arping [-c count] [-w timeout_ms] [-s source_ip] target`
+* **Description**: Sends raw ARP request packets via Win32 `SendARP` to discover and ping LAN hosts. Directly resolves physical MAC addresses and bypasses Windows Defender Firewall rules that drop ICMP echo packets.
+* **Flags**:
+  * `-c count`: Number of ARP packets to transmit (default: 4).
+  * `-w timeout_ms`: Timeout in milliseconds per probe (default: 1000).
+  * `-s source_ip`: Specify custom local source IP address.
+
+### `cu` / `tip` — Hardware Serial Console & Terminal Interface
+* **Usage**: `cu -l line [-s speed] [-e|-o] [-c command] [-h]` (alias: `tip`)
+* **Description**: Connects directly to hardware serial ports (`COM1`, `COM3`, etc.) and microcontrollers (Arduino, ESP32, STM32) without external tools like PuTTY or TeraTerm.
+* **Flags**:
+  * `-l line`: Serial COM port path (e.g. `COM1`, `COM3`, `\\.\COM3`).
+  * `-s speed`: Baud rate (default: 9600; supports 115200, 57600, 38400, etc.).
+  * `-e` / `-o`: Even or odd parity (default: None).
+  * `-c command`: Non-interactive mode; transmits command string with CRLF, awaits response, outputs to stdout, and exits.
+
+### `units` — High-Precision Interactive & Scripting Unit Converter
+* **Usage**: `units [-q] [-v] [from-unit [to-unit]]`
+* **Description**: Evaluates and converts between standard units of digital storage (`GB`, `MB`, `KiB`), network bandwidth (`Gbps`, `MB/s`), time, length, mass, and temperature (`degC`, `degF`, `K`).
+* **Flags**:
+  * `-q`: Quiet mode (prints numeric conversion factor only).
+  * `-v`: Verbose output.
+
+### `primes` — Fast 64-Bit Prime Number Sequence Generator
+* **Usage**: `primes [start [stop]]`
+* **Description**: Generates a continuous sequence of prime numbers between `start` and `stop` using optimized fast 64-bit primality filtering.
+* **Arguments**:
+  * `start`: Lower bound (default: 2).
+  * `stop`: Upper bound (if omitted, generates the next 100 primes).
 
 ---
 
-*ntksh Reference Manual — Generated for ntksh on Windows NT (x86_64).*
+## 10. Complete A-to-Z Built-in Command Index
+
+| Command | Command | Command | Command | Command | Command |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `.` | `[` | `[[` | `:` | `alias` | `apply` |
+| `arp` | `arping` | `assoc` | `attrib` | `autoload` | `awk` |
+| `banner` | `base64` | `basename` | `bg` | `break` | `builtin` |
+| `caesar` | `cal` | `cat` | `cd` | `chcp` | `chdir` |
+| `chflags` | `chmod` | `choice` | `chown` | `cksum` | `clear` |
+| `clip` | `cls` | `cmp` | `col` | `color` | `colrm` |
+| `column` | `comm` | `command` | `continue` | `copy` | `cp` |
+| `csplit` | `cu` | `curl` | `cut` | `daemon` | `date` |
+| `dd` | `del` | `devinfo` | `df` | `diff` | `dig` |
+| `dir` | `dirname` | `dirs` | `disown` | `dos2unix` | `doskey` |
+| `drill` | `du` | `echo` | `egrep` | `env` | `envsubst` |
+| `erase` | `eval` | `exec` | `exit` | `expand` | `export` |
+| `expr` | `factor` | `false` | `fc` | `fg` | `fgrep` |
+| `file` | `find` | `findstr` | `float` | `fmt` | `fold` |
+| `free` | `fstat` | `ftype` | `functions` | `fuser` | `getent` |
+| `getopts` | `grep` | `gunzip` | `gzip` | `hash` | `hd` |
+| `head` | `help` | `hexdump` | `hist` | `history` | `host` |
+| `hostname` | `id` | `ifconfig` | `install` | `integer` | `iostat` |
+| `jobs` | `join` | `jot` | `kill` | `lam` | `leave` |
+| `let` | `link` | `ln` | `local` | `lockf` | `logger` |
+| `logname` | `look` | `ls` | `man` | `md` | `md5` |
+| `md5sum` | `mkdir` | `mkfifo` | `mklink` | `mktemp` | `mode` |
+| `module` | `more` | `move` | `mtree` | `mv` | `nameref` |
+| `nc` | `netcat` | `netstat` | `nice` | `nl` | `nohup` |
+| `nproc` | `od` | `paste` | `patch` | `path` | `pause` |
+| `pax` | `pbcopy` | `pbpaste` | `pedump` | `pgrep` | `ping` |
+| `pkill` | `popd` | `pr` | `primes` | `print` | `printenv` |
+| `printf` | `prompt` | `ps` | `pushd` | `pwd` | `r` |
+| `rd` | `read` | `readlink` | `readonly` | `readpe` | `realpath` |
+| `ren` | `rename` | `renice` | `replace` | `return` | `rev` |
+| `rm` | `rmdir` | `rot13` | `rs` | `script` | `sed` |
+| `seq` | `set` | `setenv` | `setvar` | `sha1` | `sha1sum` |
+| `sha256` | `sha256sum` | `sha384` | `sha384sum` | `sha512` | `sha512sum` |
+| `shift` | `shred` | `shuf` | `shutdown` | `sleep` | `sockstat` |
+| `sort` | `source` | `split` | `sponge` | `srm` | `start` |
+| `stat` | `strings` | `stty` | `subst` | `sum` | `suspend` |
+| `sync` | `sysctl` | `systeminfo`| `tac` | `tail` | `tar` |
+| `taskkill` | `tasklist` | `tee` | `test` | `time` | `timeout` |
+| `times` | `tip` | `title` | `top` | `touch` | `tput` |
+| `tr` | `traceroute` | `tracert` | `trap` | `tree` | `true` |
+| `truncate` | `tsort` | `tty` | `type` | `typeset` | `ul` |
+| `ulimit` | `umask` | `unalias` | `uname` | `unexpand` | `uniq` |
+| `units` | `unix2dos` | `unlink` | `unset` | `unvis` | `uptime` |
+| `uuidgen` | `ver` | `verify` | `version` | `vis` | `vmstat` |
+| `vol` | `wait` | `watch` | `wc` | `wget` | `what` |
+| `whence` | `where` | `which` | `whoami` | `whois` | `xargs` |
+| `yes` | `zcat` | | | | |

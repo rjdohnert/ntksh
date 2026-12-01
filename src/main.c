@@ -196,25 +196,69 @@ int wmain(int argc, wchar_t* argv[]) {
     }
 
     int exit_status = 0;
+    int argi = 1;
+    while (argi < argc) {
+        if (wcscmp(argv[argi], L"-c") == 0) {
+            break;
+        }
+        if (wcscmp(argv[argi], L"--") == 0) {
+            argi++;
+            break;
+        }
+        if (wcscmp(argv[argi], L"-o") == 0 && argi + 1 < argc) {
+            SetShellOption(shell, argv[argi + 1], true);
+            argi += 2;
+            continue;
+        }
+        if (wcscmp(argv[argi], L"+o") == 0 && argi + 1 < argc) {
+            SetShellOption(shell, argv[argi + 1], false);
+            argi += 2;
+            continue;
+        }
+        if (wcscmp(argv[argi], L"--help") == 0 || wcscmp(argv[argi], L"-h") == 0) {
+            DisplayComprehensiveHelp(NULL);
+            shell->Destroy(shell);
+            return 0;
+        }
+        if (wcscmp(argv[argi], L"--version") == 0 || wcscmp(argv[argi], L"-V") == 0) {
+            wprintf(L"%ls\n", NTKSH_VERSION);
+            shell->Destroy(shell);
+            return 0;
+        }
+        if (argv[argi][0] == L'-' && argv[argi][1]) {
+            for (const wchar_t* p = argv[argi] + 1; *p; p++) {
+                if (*p == L'e') shell->errexit = true;
+                else if (*p == L'u') shell->env->nounset = true;
+                else if (*p == L'x') shell->xtrace = true;
+                else if (*p == L'v') shell->verbose = true;
+                else if (*p == L'C') shell->noclobber = true;
+                else if (*p == L'f') shell->noglob = true;
+                else if (*p == L'a') shell->allexport = true;
+            }
+            argi++;
+            continue;
+        }
+        break;
+    }
+
     const wchar_t* positionalZero = argc > 0 ? argv[0] : L"ksh";
     int positionalCount = 0;
     wchar_t** positionalArguments = NULL;
 
-    if (argc > 1 && wcscmp(argv[1], L"-c") == 0) {
-        if (argc > 3) {
-            positionalZero = argv[3];
-            positionalCount = argc - 4;
-            positionalArguments = &argv[4];
+    if (argi < argc && wcscmp(argv[argi], L"-c") == 0) {
+        if (argi + 2 < argc) {
+            positionalZero = argv[argi + 2];
+            positionalCount = argc - (argi + 3);
+            if (positionalCount > 0) positionalArguments = &argv[argi + 3];
+            else positionalCount = 0;
         }
-    } else if (argc > 1 && wcscmp(argv[1], L"--help") != 0 &&
-        wcscmp(argv[1], L"-h") != 0 &&
-        wcscmp(argv[1], L"--version") != 0 &&
-        wcscmp(argv[1], L"-V") != 0 &&
-        wcscmp(argv[1], L"-v") != 0) {
-        positionalZero = argv[1];
-        positionalCount = argc - 2;
-        positionalArguments = &argv[2];
+    } else if (argi < argc) {
+        positionalZero = argv[argi];
+        positionalCount = argc - (argi + 1);
+        if (positionalCount > 0) positionalArguments = &argv[argi + 1];
+        else positionalCount = 0;
     }
+
     if (!Env_SetPositional(shell->env, positionalZero, positionalCount,
             positionalArguments)) {
         fwprintf(stderr, L"ksh: failed to initialize positional parameters\n");
@@ -222,20 +266,12 @@ int wmain(int argc, wchar_t* argv[]) {
         return 1;
     }
 
-    if (argc > 1) {
-        if (wcscmp(argv[1], L"-c") == 0 && argc > 2) {
-            /* Run single command string */
+    if (argi < argc) {
+        if (wcscmp(argv[argi], L"-c") == 0 && argi + 1 < argc) {
             shell->env->Set(shell->env, L"LINENO", L"1");
-            exit_status = shell->ExecuteLine(shell, argv[2]);
-        } else if (wcscmp(argv[1], L"--version") == 0 || wcscmp(argv[1], L"-V") == 0 || wcscmp(argv[1], L"-v") == 0) {
-            wprintf(L"%ls\n", NTKSH_VERSION);
-            exit_status = 0;
-        } else if (wcscmp(argv[1], L"--help") == 0 || wcscmp(argv[1], L"-h") == 0) {
-            DisplayComprehensiveHelp(NULL);
-            exit_status = 0;
+            exit_status = shell->ExecuteLine(shell, argv[argi + 1]);
         } else {
-            /* Execute script file */
-            exit_status = shell->RunScript(shell, argv[1]);
+            exit_status = shell->RunScript(shell, argv[argi]);
         }
     } else {
         /* Interactive REPL */

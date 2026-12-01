@@ -48,6 +48,8 @@ bool IsBuiltinCommand(const CommandAST* cmd) {
         _wcsicmp(name, L"df") == 0 ||
         _wcsicmp(name, L"diff") == 0 ||
         _wcsicmp(name, L"dirname") == 0 ||
+        _wcsicmp(name, L"dig") == 0 ||
+        _wcsicmp(name, L"drill") == 0 ||
         wcscmp(name, L"dirs") == 0 ||
         wcscmp(name, L"disown") == 0 ||
         _wcsicmp(name, L"dos2unix") == 0 ||
@@ -55,6 +57,7 @@ bool IsBuiltinCommand(const CommandAST* cmd) {
         _wcsicmp(name, L"du") == 0 ||
         _wcsicmp(name, L"egrep") == 0 ||
         _wcsicmp(name, L"env") == 0 ||
+        _wcsicmp(name, L"envsubst") == 0 ||
         _wcsicmp(name, L"erase") == 0 ||
         _wcsicmp(name, L"expand") == 0 ||
         _wcsicmp(name, L"expr") == 0 ||
@@ -69,7 +72,9 @@ bool IsBuiltinCommand(const CommandAST* cmd) {
         _wcsicmp(name, L"fmt") == 0 ||
         _wcsicmp(name, L"fold") == 0 ||
         _wcsicmp(name, L"free") == 0 ||
+        _wcsicmp(name, L"fstat") == 0 ||
         _wcsicmp(name, L"ftype") == 0 ||
+        _wcsicmp(name, L"fuser") == 0 ||
         wcscmp(name, L"functions") == 0 ||
         _wcsicmp(name, L"getent") == 0 ||
         _wcsicmp(name, L"grep") == 0 ||
@@ -95,12 +100,14 @@ bool IsBuiltinCommand(const CommandAST* cmd) {
         _wcsicmp(name, L"link") == 0 ||
         _wcsicmp(name, L"leave") == 0 ||
         _wcsicmp(name, L"lockf") == 0 ||
+        _wcsicmp(name, L"logger") == 0 ||
         _wcsicmp(name, L"logname") == 0 ||
         _wcsicmp(name, L"ls") == 0 ||
         _wcsicmp(name, L"md") == 0 ||
         _wcsicmp(name, L"md5") == 0 ||
         _wcsicmp(name, L"md5sum") == 0 ||
         _wcsicmp(name, L"mkdir") == 0 ||
+        _wcsicmp(name, L"mkfifo") == 0 ||
         _wcsicmp(name, L"mklink") == 0 ||
         _wcsicmp(name, L"mktemp") == 0 ||
         _wcsicmp(name, L"mode") == 0 ||
@@ -173,6 +180,7 @@ bool IsBuiltinCommand(const CommandAST* cmd) {
         _wcsicmp(name, L"timeout") == 0 ||
         _wcsicmp(name, L"title") == 0 ||
         _wcsicmp(name, L"touch") == 0 ||
+        _wcsicmp(name, L"tput") == 0 ||
         _wcsicmp(name, L"tr") == 0 ||
         wcscmp(name, L"trap") == 0 ||
         _wcsicmp(name, L"tree") == 0 ||
@@ -245,6 +253,7 @@ bool IsBuiltinCommand(const CommandAST* cmd) {
         _wcsicmp(name, L"unset") == 0 ||
         _wcsicmp(name, L"cls") == 0 ||
         _wcsicmp(name, L"clear") == 0 ||
+        _wcsicmp(name, L"top") == 0 ||
         _wcsicmp(name, L"dir") == 0 ||
         wcscmp(name, L"test") == 0 ||
         wcscmp(name, L"[") == 0 ||
@@ -262,12 +271,18 @@ bool IsBuiltinCommand(const CommandAST* cmd) {
         _wcsicmp(name, L"vmstat") == 0 ||
         _wcsicmp(name, L"pbcopy") == 0 ||
         _wcsicmp(name, L"pbpaste") == 0 ||
-        _wcsicmp(name, L"fstat") == 0 ||
         _wcsicmp(name, L"script") == 0 ||
         _wcsicmp(name, L"vis") == 0 ||
         _wcsicmp(name, L"unvis") == 0 ||
         _wcsicmp(name, L"iostat") == 0 ||
-        _wcsicmp(name, L"apply") == 0 ||
+        _wcsicmp(name, L"sponge") == 0 ||
+        _wcsicmp(name, L"pedump") == 0 ||
+        _wcsicmp(name, L"readpe") == 0 ||
+        _wcsicmp(name, L"arping") == 0 ||
+        _wcsicmp(name, L"cu") == 0 ||
+        _wcsicmp(name, L"tip") == 0 ||
+        _wcsicmp(name, L"units") == 0 ||
+        _wcsicmp(name, L"primes") == 0 ||
         _wcsicmp(name, L"pause") == 0 ||
         _wcsicmp(name, L"exit") == 0 ||
         _wcsicmp(name, L"module") == 0 ||
@@ -276,6 +291,7 @@ bool IsBuiltinCommand(const CommandAST* cmd) {
 }
 
 bool TryExecBuiltin(IShell* shell, CommandAST* cmd, int* out_code) {
+    if (!cmd || cmd->argc == 0 || !cmd->argv[0]) return false;
     const wchar_t* name = cmd->argv[0];
 
     if (_wcsicmp(name, L"arp") == 0) return Builtin_Arp(cmd, out_code);
@@ -316,6 +332,7 @@ bool TryExecBuiltin(IShell* shell, CommandAST* cmd, int* out_code) {
     if (_wcsicmp(name, L"del") == 0 || _wcsicmp(name, L"erase") == 0) return Builtin_Del(cmd, out_code);
     if (_wcsicmp(name, L"df") == 0) return Builtin_Df(cmd, out_code);
     if (_wcsicmp(name, L"diff") == 0) return Builtin_Diff(cmd, out_code);
+    if (_wcsicmp(name, L"dig") == 0 || _wcsicmp(name, L"drill") == 0) return Builtin_Drill(cmd, out_code);
     if (_wcsicmp(name, L"dirname") == 0) return Builtin_Dirname(cmd, out_code);
     if (wcscmp(name, L"dirs") == 0) return Builtin_Dirs(shell, cmd, out_code);
     if (wcscmp(name, L"disown") == 0) return Builtin_Disown(shell, cmd, out_code);
@@ -324,6 +341,7 @@ bool TryExecBuiltin(IShell* shell, CommandAST* cmd, int* out_code) {
     if (_wcsicmp(name, L"du") == 0) return Builtin_Du(cmd, out_code);
     if (_wcsicmp(name, L"egrep") == 0) return Builtin_Grep(cmd, out_code);
     if (_wcsicmp(name, L"env") == 0) return Builtin_Env(shell, cmd, out_code);
+    if (_wcsicmp(name, L"envsubst") == 0) return Builtin_Envsubst(shell, cmd, out_code);
     if (_wcsicmp(name, L"expand") == 0) return Builtin_Expand(cmd, out_code);
     if (_wcsicmp(name, L"expr") == 0) return Builtin_Expr(cmd, out_code);
     if (_wcsicmp(name, L"factor") == 0) return Builtin_Factor(cmd, out_code);
@@ -338,6 +356,7 @@ bool TryExecBuiltin(IShell* shell, CommandAST* cmd, int* out_code) {
     if (_wcsicmp(name, L"fold") == 0) return Builtin_Fold(cmd, out_code);
     if (_wcsicmp(name, L"free") == 0) return Builtin_Free(cmd, out_code);
     if (_wcsicmp(name, L"ftype") == 0) return Builtin_Ftype(cmd, out_code);
+    if (_wcsicmp(name, L"fuser") == 0) return Builtin_Fuser(cmd, out_code);
     if (wcscmp(name, L"functions") == 0) return Builtin_Functions(shell, cmd, out_code);
     if (_wcsicmp(name, L"getent") == 0) return Builtin_Getent(cmd, out_code);
     if (_wcsicmp(name, L"grep") == 0) return Builtin_Grep(cmd, out_code);
@@ -360,11 +379,13 @@ bool TryExecBuiltin(IShell* shell, CommandAST* cmd, int* out_code) {
     if (_wcsicmp(name, L"link") == 0) return Builtin_Link(cmd, out_code);
     if (_wcsicmp(name, L"leave") == 0) return Builtin_Leave(cmd, out_code);
     if (_wcsicmp(name, L"lockf") == 0) return Builtin_Lockf(shell, cmd, out_code);
+    if (_wcsicmp(name, L"logger") == 0) return Builtin_Logger(cmd, out_code);
     if (_wcsicmp(name, L"logname") == 0) return Builtin_Logname(cmd, out_code);
     if (_wcsicmp(name, L"ls") == 0) return Builtin_Ls(cmd, out_code);
     if (_wcsicmp(name, L"md") == 0 || _wcsicmp(name, L"mkdir") == 0) return Builtin_Md(cmd, out_code);
     if (_wcsicmp(name, L"md5") == 0 || _wcsicmp(name, L"md5sum") == 0) return Builtin_Checksum(CALG_MD5, L"md5", cmd, out_code);
     if (_wcsicmp(name, L"mklink") == 0) return Builtin_Mklink(cmd, out_code);
+    if (_wcsicmp(name, L"mkfifo") == 0) return Builtin_Mkfifo(cmd, out_code);
     if (_wcsicmp(name, L"mktemp") == 0) return Builtin_Mktemp(cmd, out_code);
     if (_wcsicmp(name, L"mode") == 0) return Builtin_Mode(cmd, out_code);
     if (_wcsicmp(name, L"more") == 0) return Builtin_More(cmd, out_code);
@@ -428,6 +449,7 @@ bool TryExecBuiltin(IShell* shell, CommandAST* cmd, int* out_code) {
     if (_wcsicmp(name, L"timeout") == 0) return Builtin_Timeout(cmd, out_code);
     if (_wcsicmp(name, L"title") == 0) return Builtin_Title(cmd, out_code);
     if (_wcsicmp(name, L"touch") == 0) return Builtin_Touch(cmd, out_code);
+    if (_wcsicmp(name, L"tput") == 0) return Builtin_Tput(cmd, out_code);
     if (_wcsicmp(name, L"tr") == 0) return Builtin_Tr(cmd, out_code);
     if (wcscmp(name, L"trap") == 0) return Builtin_Trap(shell, cmd, out_code);
     if (_wcsicmp(name, L"tree") == 0) return Builtin_Tree(cmd, out_code);
@@ -475,6 +497,13 @@ bool TryExecBuiltin(IShell* shell, CommandAST* cmd, int* out_code) {
     if (_wcsicmp(name, L"unvis") == 0) return Builtin_Unvis(cmd, out_code);
     if (_wcsicmp(name, L"iostat") == 0) return Builtin_Iostat(cmd, out_code);
     if (_wcsicmp(name, L"apply") == 0) return Builtin_Apply(shell, cmd, out_code);
+    if (_wcsicmp(name, L"sponge") == 0) return Builtin_Sponge(cmd, out_code);
+    if (_wcsicmp(name, L"pedump") == 0 || _wcsicmp(name, L"readpe") == 0) return Builtin_Pedump(cmd, out_code);
+    if (_wcsicmp(name, L"arping") == 0) return Builtin_Arping(cmd, out_code);
+    if (_wcsicmp(name, L"cu") == 0 || _wcsicmp(name, L"tip") == 0) return Builtin_Cu(cmd, out_code);
+    if (_wcsicmp(name, L"units") == 0) return Builtin_Units(cmd, out_code);
+    if (_wcsicmp(name, L"primes") == 0) return Builtin_Primes(cmd, out_code);
+    if (_wcsicmp(name, L"top") == 0) return Builtin_Top(cmd, out_code);
 
     if (_wcsicmp(name, L"cd") == 0) return Builtin_CD(shell, cmd, out_code);
     if (_wcsicmp(name, L"pushd") == 0)

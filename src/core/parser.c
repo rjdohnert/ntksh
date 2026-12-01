@@ -346,38 +346,42 @@ static CommandAST* Parser_Parse(IParser* self, const wchar_t* raw_line) {
                     bool hasWildcard = (!globbingOff && !token_was_quoted && HasWildcardPattern(token));
                     bool expandedGlob = false;
                     if (hasWildcard) {
-                        wchar_t dirPrefix[MAX_PATH] = {0};
+                        wchar_t dirPrefix[KSH_PATH_MAX] = {0};
                         const wchar_t* lastSlash = wcsrchr(token, L'\\');
                         if (!lastSlash) lastSlash = wcsrchr(token, L'/');
                         const wchar_t* patternLeaf = token;
                         if (lastSlash) {
                             size_t dlen = (size_t)(lastSlash - token + 1);
-                            wcsncpy_s(dirPrefix, MAX_PATH, token, dlen);
-                            patternLeaf = lastSlash + 1;
+                            if (dlen < _countof(dirPrefix)) {
+                                wcsncpy_s(dirPrefix, _countof(dirPrefix), token, dlen);
+                                patternLeaf = lastSlash + 1;
+                            }
                         }
-                        wchar_t searchQuery[MAX_PATH];
-                        swprintf_s(searchQuery, MAX_PATH, L"%ls*", dirPrefix[0] ? dirPrefix : L"");
-                        WIN32_FIND_DATAW wfd;
-                        HANDLE hF = FindFirstFileW(searchQuery, &wfd);
-                        if (hF != INVALID_HANDLE_VALUE) {
-                            wchar_t* matches[MAX_ARGS];
-                            int matchCount = 0;
-                            do {
-                                if (wcscmp(wfd.cFileName, L".") == 0 || wcscmp(wfd.cFileName, L"..") == 0) continue;
-                                if (wfd.cFileName[0] == L'.' && patternLeaf[0] != L'.') continue;
-                                if (CasePatternMatch(patternLeaf, wfd.cFileName)) {
-                                    wchar_t full[MAX_PATH];
-                                    swprintf_s(full, MAX_PATH, L"%ls%ls", dirPrefix, wfd.cFileName);
-                                    if (matchCount < MAX_ARGS) matches[matchCount++] = KshArena_StrDup(arena, full);
-                                }
-                            } while (FindNextFileW(hF, &wfd));
-                            FindClose(hF);
-                            if (matchCount > 0) {
-                                qsort(matches, matchCount, sizeof(wchar_t*), GlobSortCompare);
-                                for (int m = 0; m < matchCount; m++) {
-                                    if (curr->argc < MAX_ARGS - 1) {
-                                        curr->argv[curr->argc++] = matches[m];
-                                        expandedGlob = true;
+                        wchar_t searchQuery[KSH_PATH_MAX];
+                        if (swprintf_s(searchQuery, _countof(searchQuery), L"%ls*", dirPrefix[0] ? dirPrefix : L"") >= 0) {
+                            WIN32_FIND_DATAW wfd;
+                            HANDLE hF = FindFirstFileW(searchQuery, &wfd);
+                            if (hF != INVALID_HANDLE_VALUE) {
+                                wchar_t* matches[MAX_ARGS];
+                                int matchCount = 0;
+                                do {
+                                    if (wcscmp(wfd.cFileName, L".") == 0 || wcscmp(wfd.cFileName, L"..") == 0) continue;
+                                    if (wfd.cFileName[0] == L'.' && patternLeaf[0] != L'.') continue;
+                                    if (CasePatternMatch(patternLeaf, wfd.cFileName)) {
+                                        wchar_t full[KSH_PATH_MAX];
+                                        if (swprintf_s(full, _countof(full), L"%ls%ls", dirPrefix, wfd.cFileName) >= 0) {
+                                            if (matchCount < MAX_ARGS) matches[matchCount++] = KshArena_StrDup(arena, full);
+                                        }
+                                    }
+                                } while (FindNextFileW(hF, &wfd));
+                                FindClose(hF);
+                                if (matchCount > 0) {
+                                    qsort(matches, matchCount, sizeof(wchar_t*), GlobSortCompare);
+                                    for (int m = 0; m < matchCount; m++) {
+                                        if (curr->argc < MAX_ARGS - 1) {
+                                            curr->argv[curr->argc++] = matches[m];
+                                            expandedGlob = true;
+                                        }
                                     }
                                 }
                             }
@@ -638,7 +642,7 @@ parse_error:
     return NULL;
 }
 
-static void Parser_Destroy(IParser* self) {
+void Ksh_HeredocCleanupAll(void) {
     if (s_heredocPaths) {
         for (size_t k = 0; k < s_heredocCount; k++) {
             if (s_heredocPaths[k]) {
@@ -650,6 +654,9 @@ static void Parser_Destroy(IParser* self) {
         s_heredocPaths = NULL;
         s_heredocCount = 0;
     }
+}
+
+static void Parser_Destroy(IParser* self) {
     free(self);
 }
 

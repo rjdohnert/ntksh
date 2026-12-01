@@ -198,21 +198,25 @@ wchar_t* Env_TransformValue(const EnvEntry* entry,
             fval = wcstod(value, &endp);
             if (endp == value) return NULL;
         }
-        wchar_t buf[128];
-        if (entry->float_precision > 0) {
-            if (entry->float_exponential) {
-                swprintf_s(buf, _countof(buf), L"%.*e", entry->float_precision, fval);
-            } else {
-                swprintf_s(buf, _countof(buf), L"%.*f", entry->float_precision, fval);
-            }
+        int needed = 0;
+        unsigned int prec = entry->float_precision;
+        if (entry->is_hex_float) {
+            needed = _scwprintf(L"%a", fval);
+        } else if (prec > 0) {
+            needed = _scwprintf(entry->float_exponential ? L"%.*e" : L"%.*f", prec, fval);
         } else {
-            if (entry->float_exponential) {
-                swprintf_s(buf, _countof(buf), L"%e", fval);
-            } else {
-                swprintf_s(buf, _countof(buf), L"%.10g", fval);
-            }
+            needed = _scwprintf(entry->float_exponential ? L"%e" : L"%.10g", fval);
         }
-        transformed = SafeStrDup(buf);
+        if (needed < 0) return NULL;
+        transformed = (wchar_t*)malloc(((size_t)needed + 1) * sizeof(wchar_t));
+        if (!transformed) return NULL;
+        if (entry->is_hex_float) {
+            swprintf_s(transformed, (size_t)needed + 1, L"%a", fval);
+        } else if (prec > 0) {
+            swprintf_s(transformed, (size_t)needed + 1, entry->float_exponential ? L"%.*e" : L"%.*f", prec, fval);
+        } else {
+            swprintf_s(transformed, (size_t)needed + 1, entry->float_exponential ? L"%e" : L"%.10g", fval);
+        }
     } else if (entry->integer) {
         long long numericValue;
         if (!*value) numericValue = 0;
@@ -365,11 +369,16 @@ static bool Env_Set(IEnvironment* self, const wchar_t* key, const wchar_t* val) 
         }
     }
 
+    static int s_set_nameref_depth = 0;
     EnvEntry* curr = self->head;
     while (curr) {
         if (_wcsicmp(curr->key, key) == 0) {
             if (curr->is_nameref && curr->value && *curr->value && _wcsicmp(curr->value, key) != 0) {
-                return Env_Set(self, curr->value, effectiveVal);
+                if (s_set_nameref_depth >= 16) return false;
+                s_set_nameref_depth++;
+                bool ok = Env_Set(self, curr->value, effectiveVal);
+                s_set_nameref_depth--;
+                return ok;
             }
             if (curr->readonly && wcscmp(curr->value, effectiveVal) != 0)
                 return false;
@@ -392,6 +401,8 @@ static bool Env_Set(IEnvironment* self, const wchar_t* key, const wchar_t* val) 
     node->readonly = false;
     node->integer = false;
     node->is_float = false;
+    node->is_hex_float = false;
+    node->is_binary = false;
     node->float_exponential = false;
     node->float_precision = 0;
     node->lowercase = false;
@@ -482,10 +493,15 @@ static bool Env_Unset(IEnvironment* self, const wchar_t* key) {
         }
     }
 
+    static int s_unset_nameref_depth = 0;
     for (EnvEntry* entry = self->head; entry; entry = entry->next) {
         if (_wcsicmp(entry->key, key) == 0) {
             if (entry->is_nameref && entry->value && *entry->value && _wcsicmp(entry->value, key) != 0) {
-                return Env_Unset(self, entry->value);
+                if (s_unset_nameref_depth >= 16) return false;
+                s_unset_nameref_depth++;
+                bool ok = Env_Unset(self, entry->value);
+                s_unset_nameref_depth--;
+                return ok;
             }
             if (entry->readonly) return false;
         }
@@ -493,6 +509,18 @@ static bool Env_Unset(IEnvironment* self, const wchar_t* key) {
     if (!SetEnvironmentVariableW(key, NULL)) {
         DWORD error = GetLastError();
         if (error != ERROR_ENVVAR_NOT_FOUND) return false;
+    }
+    ShellArray** arrp = &self->arrays;
+    while (*arrp) {
+        if (_wcsicmp((*arrp)->name, key) == 0) {
+            ShellArray* to_del = *arrp;
+            *arrp = to_del->next;
+            Env_ArrayClear(to_del);
+            free(to_del->name);
+            free(to_del);
+            break;
+        }
+        arrp = &((*arrp)->next);
     }
     EnvEntry** curr = &self->head;
     while (*curr) {
@@ -1269,26 +1297,30 @@ static wchar_t* Env_Expand(IEnvironment* self, const wchar_t* input) {
                                         size_t vlen_s = wcslen(val);
                                         size_t trim_len = 0;
                                         bool found = false;
-                                        if (opType == 4) {
-                                            for (size_t p = 1; p <= vlen_s; p++) {
-                                                wchar_t prefix[MAX_LINE_LEN];
-                                                wcsncpy_s(prefix, _countof(prefix), val, p);
-                                                if (CasePatternMatch(operand, prefix)) {
-                                                    trim_len = p;
-                                                    found = true;
-                                                    break;
+                                        wchar_t* prefix = (wchar_t*)malloc((vlen_s + 1) * sizeof(wchar_t));
+                                        if (prefix) {
+                                            if (opType == 4) {
+                                                for (size_t p = 0; p <= vlen_s; p++) {
+                                                    if (p > 0) memcpy(prefix, val, p * sizeof(wchar_t));
+                                                    prefix[p] = L'\0';
+                                                    if (CasePatternMatch(operand, prefix)) {
+                                                        trim_len = p;
+                                                        found = true;
+                                                        break;
+                                                    }
+                                                }
+                                            } else {
+                                                for (size_t p = vlen_s + 1; p-- > 0; ) {
+                                                    if (p > 0) memcpy(prefix, val, p * sizeof(wchar_t));
+                                                    prefix[p] = L'\0';
+                                                    if (CasePatternMatch(operand, prefix)) {
+                                                        trim_len = p;
+                                                        found = true;
+                                                        break;
+                                                    }
                                                 }
                                             }
-                                        } else {
-                                            for (size_t p = vlen_s; p > 0; p--) {
-                                                wchar_t prefix[MAX_LINE_LEN];
-                                                wcsncpy_s(prefix, _countof(prefix), val, p);
-                                                if (CasePatternMatch(operand, prefix)) {
-                                                    trim_len = p;
-                                                    found = true;
-                                                    break;
-                                                }
-                                            }
+                                            free(prefix);
                                         }
                                         if (found) {
                                             AppendSubstValue(esc, quote, &out, &out_cap, &j, val + trim_len, vlen_s - trim_len);
@@ -1303,7 +1335,7 @@ static wchar_t* Env_Expand(IEnvironment* self, const wchar_t* input) {
                                         size_t cut_pos = vlen_s;
                                         bool found = false;
                                         if (opType == 5) {
-                                            for (size_t p = vlen_s; p > 0; p--) {
+                                            for (size_t p = vlen_s + 1; p-- > 0; ) {
                                                 if (CasePatternMatch(operand, val + p)) {
                                                     cut_pos = p;
                                                     found = true;
@@ -1311,7 +1343,7 @@ static wchar_t* Env_Expand(IEnvironment* self, const wchar_t* input) {
                                                 }
                                             }
                                         } else {
-                                            for (size_t p = 0; p < vlen_s; p++) {
+                                            for (size_t p = 0; p <= vlen_s; p++) {
                                                 if (CasePatternMatch(operand, val + p)) {
                                                     cut_pos = p;
                                                     found = true;

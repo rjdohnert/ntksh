@@ -56,7 +56,7 @@ static void FstatGetProcessInfo(DWORD pid, wchar_t* out_proc, size_t proc_sz, wc
     if (QueryFullProcessImageNameW(hProc, 0, fullPath, &pathLen)) {
         const wchar_t* base = wcsrchr(fullPath, L'\\');
         base = base ? base + 1 : fullPath;
-        wcsncpy(out_proc, base, proc_sz);
+        wcsncpy_s(out_proc, proc_sz, base, _TRUNCATE);
     }
 
     HANDLE hToken = NULL;
@@ -72,13 +72,13 @@ static void FstatGetProcessInfo(DWORD pid, wchar_t* out_proc, size_t proc_sz, wc
                 SID_NAME_USE use;
                 if (LookupAccountSidW(NULL, pTu->User.Sid, name, &nameLen, dom, &domLen, &use)) {
                     if (domLen > 0 && wcscmp(dom, L"BUILTIN") != 0) {
-                        swprintf(out_user, user_sz, L"%ls\\%ls", dom, name);
+                        _snwprintf_s(out_user, user_sz, _TRUNCATE, L"%ls\\%ls", dom, name);
                     } else {
-                        wcsncpy(out_user, name, user_sz);
+                        wcsncpy_s(out_user, user_sz, name, _TRUNCATE);
                     }
                 }
-                free(pTu);
             }
+            free(pTu);
         }
         CloseHandle(hToken);
     }
@@ -646,7 +646,7 @@ bool Builtin_Iostat(CommandAST* cmd, int* code) {
             DWORD bytesRet = 0;
             if (hDev != INVALID_HANDLE_VALUE &&
                 DeviceIoControl(hDev, IOCTL_DISK_PERFORMANCE, NULL, 0, &dp, sizeof(dp), &bytesRet, NULL)) {
-                double mb_s = (double)(dp.BytesRead.QuadPart + dp.BytesWritten.QuadPart) / (1024.0 * 1024.0 * wait_sec);
+                double mb_s = (double)(dp.BytesRead.QuadPart + dp.BytesWritten.QuadPart) / (1024.0 * 1024.0 * (wait_sec > 0 ? wait_sec : 1));
                 DWORD tps = (dp.ReadCount + dp.WriteCount) / (wait_sec > 0 ? wait_sec : 1);
                 double kb_t = tps > 0 ? ((mb_s * 1024.0) / tps) : 0.0;
                 if (opt_x) {
@@ -709,6 +709,11 @@ bool Builtin_Apply(IShell* shell, CommandAST* cmd, int* code) {
             first += 2;
         } else if (iswdigit(cmd->argv[first][1])) {
             n_args = cmd->argv[first][1] - L'0';
+            if (n_args <= 0) {
+                fwprintf(stderr, L"apply: invalid argument count -%d\n", n_args);
+                *code = 1;
+                return true;
+            }
             first++;
         } else break;
     }
@@ -726,7 +731,7 @@ bool Builtin_Apply(IShell* shell, CommandAST* cmd, int* code) {
     // Check if command contains %1 .. %9
     int max_param = 0;
     for (size_t i = 0; cmd_template[i]; i++) {
-        if (cmd_template[i] == magic_char && iswdigit(cmd_template[i + 1])) {
+        if (cmd_template[i] == magic_char && cmd_template[i + 1] >= L'1' && cmd_template[i + 1] <= L'9') {
             int d = cmd_template[i + 1] - L'0';
             if (d > max_param) max_param = d;
         }
@@ -740,10 +745,10 @@ bool Builtin_Apply(IShell* shell, CommandAST* cmd, int* code) {
             // Parameter substitution mode
             size_t elen = 0;
             for (size_t c = 0; cmd_template[c]; c++) {
-                if (cmd_template[c] == magic_char && iswdigit(cmd_template[c + 1])) {
+                if (cmd_template[c] == magic_char && cmd_template[c + 1] >= L'1' && cmd_template[c + 1] <= L'9') {
                     int pidx = cmd_template[c + 1] - L'1';
                     c++;
-                    if (i + pidx < total_args) {
+                    if (pidx >= 0 && i + pidx < total_args) {
                         const wchar_t* sub = cmd->argv[arg_start + i + pidx];
                         size_t slen = wcslen(sub);
                         if (elen + slen < _countof(expanded) - 1) {

@@ -61,8 +61,10 @@ bool Builtin_CD(IShell* shell, CommandAST* cmd, int* code) {
         return true;
     }
     int argIdx = 1;
+    bool physicalMode = false;
     if (cmd->argc > 1 && (_wcsicmp(cmd->argv[1], L"/d") == 0 ||
         wcscmp(cmd->argv[1], L"-L") == 0 || wcscmp(cmd->argv[1], L"-P") == 0)) {
+        physicalMode = (wcscmp(cmd->argv[1], L"-P") == 0);
         argIdx = 2;
     }
     if (cmd->argc > argIdx + 1) {
@@ -142,6 +144,32 @@ bool Builtin_CD(IShell* shell, CommandAST* cmd, int* code) {
         *code = 1;
     } else {
         wchar_t* newDirectory = GetCurrentDirectoryAlloc();
+        if (physicalMode && newDirectory) {
+            HANDLE hDir = Ksh_CreateFile(newDirectory, 0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (hDir != INVALID_HANDLE_VALUE) {
+                wchar_t phys[KSH_PATH_MAX];
+                DWORD plen = GetFinalPathNameByHandleW(hDir, phys, _countof(phys), FILE_NAME_NORMALIZED);
+                CloseHandle(hDir);
+                if (plen > 0 && plen < _countof(phys)) {
+                    const wchar_t* clean = phys;
+                    if (_wcsnicmp(clean, L"\\\\?\\UNC\\", 8) == 0) {
+                        wchar_t unc[KSH_PATH_MAX];
+                        if (swprintf_s(unc, _countof(unc), L"\\\\%ls", clean + 8) >= 0) {
+                            free(newDirectory);
+                            newDirectory = SafeStrDup(unc);
+                        }
+                    } else if (wcsncmp(clean, L"\\\\?\\", 4) == 0) {
+                        free(newDirectory);
+                        newDirectory = SafeStrDup(clean + 4);
+                    } else {
+                        free(newDirectory);
+                        newDirectory = SafeStrDup(clean);
+                    }
+                }
+            }
+        }
         if (!newDirectory) {
             fwprintf(stderr, L"ksh: cd: cannot determine the new directory\n");
             *code = 1;
@@ -626,6 +654,7 @@ bool Builtin_Printf(CommandAST* cmd, int* code) {
             wchar_t flags[16] = {0};
             size_t flagsLength = 0;
             while (wcschr(L"-+ #0'", format[i]) && format[i]) {
+                if (format[i] == L'\'') { i++; continue; }
                 if (flagsLength + 1 >= sizeof(flags) / sizeof(flags[0])) {
                     outputError = true;
                     break;
@@ -654,7 +683,7 @@ bool Builtin_Printf(CommandAST* cmd, int* code) {
                 if (width < 0) {
                     if (!wcschr(flags, L'-') && specLength + 1 < 128)
                         specifier[specLength++] = L'-';
-                    width = -width;
+                    width = (width == LONG_MIN) ? 4096 : -width;
                 }
                 if (width > 4096) width = 4096;
                 int written = swprintf_s(widthText,
@@ -1541,7 +1570,9 @@ bool Builtin_Readonly(IShell* shell, CommandAST* cmd, int* code) {
 static bool PrintTypesetEntry(const EnvEntry* entry) {
     fputws(L"typeset", stdout);
     if (entry->is_float) {
-        if (entry->float_exponential) {
+        if (entry->is_hex_float) {
+            fputws(L" -X", stdout);
+        } else if (entry->float_exponential) {
             if (entry->float_precision > 0) wprintf(L" -E%u", entry->float_precision);
             else fputws(L" -E", stdout);
         } else {
@@ -1549,6 +1580,7 @@ static bool PrintTypesetEntry(const EnvEntry* entry) {
             else fputws(L" -F", stdout);
         }
     }
+    if (entry->is_binary) fputws(L" -b", stdout);
     if (entry->integer) {
         if (entry->integerBase == 10) fputws(L" -i", stdout);
         else wprintf(L" -i%u", entry->integerBase);
@@ -1697,6 +1729,77 @@ static bool PrintTypesetArray(const ShellArray* array) {
     return putwchar(L'\n') != WEOF && !ferror(stdout);
 }
 
+static bool MoveCompoundTree(IShell* shell, const wchar_t* dstName, const wchar_t* srcName) {
+    if (!shell || !dstName || !srcName || !*dstName || !*srcName) return false;
+    size_t srcLen = wcslen(srcName);
+    bool foundAny = false;
+
+    typedef struct MoveNode {
+        wchar_t* oldKey;
+        wchar_t* newKey;
+        wchar_t* value;
+        struct MoveNode* next;
+    } MoveNode;
+    MoveNode* envList = NULL;
+
+    for (EnvEntry* e = shell->env->head; e; e = e->next) {
+        if (_wcsnicmp(e->key, srcName, srcLen) == 0 && e->key[srcLen] == L'.') {
+            MoveNode* n = (MoveNode*)calloc(1, sizeof(MoveNode));
+            if (n) {
+                wchar_t newKey[512];
+                swprintf_s(newKey, _countof(newKey), L"%ls%ls", dstName, e->key + srcLen);
+                n->oldKey = SafeStrDup(e->key);
+                n->newKey = SafeStrDup(newKey);
+                n->value = SafeStrDup(e->value);
+                n->next = envList;
+                envList = n;
+                foundAny = true;
+            }
+        }
+    }
+
+    for (MoveNode* curr = envList; curr; ) {
+        shell->env->Set(shell->env, curr->newKey, curr->value);
+        shell->env->Unset(shell->env, curr->oldKey);
+        MoveNode* nxt = curr->next;
+        free(curr->oldKey);
+        free(curr->newKey);
+        free(curr->value);
+        free(curr);
+        curr = nxt;
+    }
+
+    MoveNode* fnList = NULL;
+    for (ShellFunction* fn = shell->functions; fn; fn = fn->next) {
+        if (_wcsnicmp(fn->name, srcName, srcLen) == 0 && fn->name[srcLen] == L'.') {
+            MoveNode* n = (MoveNode*)calloc(1, sizeof(MoveNode));
+            if (n) {
+                wchar_t newFn[512];
+                swprintf_s(newFn, _countof(newFn), L"%ls%ls", dstName, fn->name + srcLen);
+                n->oldKey = SafeStrDup(fn->name);
+                n->newKey = SafeStrDup(newFn);
+                n->value = SafeStrDup(fn->body ? fn->body : L"");
+                n->next = fnList;
+                fnList = n;
+                foundAny = true;
+            }
+        }
+    }
+
+    for (MoveNode* curr = fnList; curr; ) {
+        Shell_SetFunction(shell, curr->newKey, curr->value);
+        Shell_UnsetFunction(shell, curr->oldKey);
+        MoveNode* nxt = curr->next;
+        free(curr->oldKey);
+        free(curr->newKey);
+        free(curr->value);
+        free(curr);
+        curr = nxt;
+    }
+
+    return foundAny;
+}
+
 bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
     bool print = false;
     bool listFunctions = false;
@@ -1708,6 +1811,11 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
     bool floatValue = false;
     bool floatExponential = false;
     unsigned int floatPrecision = 0;
+    bool sawBinary = false;
+    bool binaryValue = false;
+    bool sawHexFloat = false;
+    bool hexFloatValue = false;
+    bool sawMove = false;
     bool sawCase = false;
     wchar_t caseMode = L'\0';
     bool sawAlignment = false;
@@ -1846,6 +1954,7 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
                 const wchar_t* eq = wcschr(spec, L'=');
                 if (eq) {
                     size_t tnLen = (size_t)(eq - spec);
+                    if (tnLen >= _countof(typeName)) tnLen = _countof(typeName) - 1;
                     wcsncpy_s(typeName, _countof(typeName), spec, tnLen);
                 } else {
                     wcsncpy_s(typeName, _countof(typeName), spec, _TRUNCATE);
@@ -1877,6 +1986,7 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
                         ShellTypeMember* mem = (ShellTypeMember*)calloc(1, sizeof(ShellTypeMember));
                         if (mem) {
                             size_t mnLen = (size_t)(meq - marg);
+                            if (mnLen >= _countof(mem->name)) mnLen = _countof(mem->name) - 1;
                             wcsncpy_s(mem->name, _countof(mem->name), marg, mnLen);
                             wcsncpy_s(mem->defaultValue, _countof(mem->defaultValue), meq + 1, _TRUNCATE);
                             size_t dvLen = wcslen(mem->defaultValue);
@@ -1890,6 +2000,20 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
                 *code = 0;
                 return true;
             }
+            case L'b':
+                sawBinary = true;
+                binaryValue = enabling;
+                break;
+            case L'X':
+                sawFloat = true;
+                floatValue = enabling;
+                sawHexFloat = true;
+                hexFloatValue = enabling;
+                break;
+            case L'm':
+                if (!enabling) goto invalid_typeset_option;
+                sawMove = true;
+                break;
             case L'n':
                 sawNameref = true;
                 namerefValue = enabling;
@@ -2009,6 +2133,59 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
 
     for (int i = first; i < cmd->argc; ++i) {
         const wchar_t* equal = wcschr(cmd->argv[i], L'=');
+        if (sawMove) {
+            if (!equal) {
+                fwprintf(stderr, L"ksh: typeset: -m requires newname=oldname\n");
+                *code = 2;
+                return true;
+            }
+            size_t keyLength = (size_t)(equal - cmd->argv[i]);
+            wchar_t* key = (wchar_t*)malloc((keyLength + 1) * sizeof(wchar_t));
+            if (!key) {
+                *code = 1;
+                return true;
+            }
+            memcpy(key, cmd->argv[i], keyLength * sizeof(wchar_t));
+            key[keyLength] = L'\0';
+            const wchar_t* srcName = equal + 1;
+
+            if (!IsValidIdentifier(key)) {
+                fwprintf(stderr, L"ksh: typeset: '%ls': not a valid identifier\n", key);
+                free(key);
+                *code = 2;
+                return true;
+            }
+
+            EnvEntry* srcEntry = Env_FindEntry(shell->env, srcName);
+            ShellArray* srcArray = Env_FindArray(shell->env, srcName);
+
+            if (srcArray) {
+                free(srcArray->name);
+                srcArray->name = SafeStrDup(key);
+            } else if (srcEntry) {
+                shell->env->Set(shell->env, key, srcEntry->value ? srcEntry->value : L"");
+                EnvEntry* dstEntry = Env_FindEntry(shell->env, key);
+                if (dstEntry) {
+                    dstEntry->readonly = srcEntry->readonly;
+                    dstEntry->integer = srcEntry->integer;
+                    dstEntry->integerBase = srcEntry->integerBase;
+                    dstEntry->is_float = srcEntry->is_float;
+                    dstEntry->float_exponential = srcEntry->float_exponential;
+                    dstEntry->float_precision = srcEntry->float_precision;
+                    dstEntry->is_hex_float = srcEntry->is_hex_float;
+                    dstEntry->is_binary = srcEntry->is_binary;
+                    dstEntry->lowercase = srcEntry->lowercase;
+                    dstEntry->uppercase = srcEntry->uppercase;
+                    dstEntry->alignment = srcEntry->alignment;
+                    dstEntry->width = srcEntry->width;
+                    dstEntry->is_nameref = srcEntry->is_nameref;
+                }
+                shell->env->Unset(shell->env, srcName);
+            }
+            MoveCompoundTree(shell, key, srcName);
+            free(key);
+            continue;
+        }
         size_t keyLength = equal ? (size_t)(equal - cmd->argv[i]) :
             wcslen(cmd->argv[i]);
         wchar_t* key = (wchar_t*)malloc((keyLength + 1) * sizeof(wchar_t));
@@ -2081,6 +2258,14 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
                 entry = Env_FindEntry(shell->env, key);
             }
         }
+        if (entry->readonly && (equal || sawInteger || sawFloat || sawCase || sawAlignment || sawBinary || sawHexFloat || sawNameref)) {
+            if (!equal || wcscmp(entry->value, equal + 1) != 0) {
+                fwprintf(stderr, L"ksh: typeset: %ls: is read only\n", key);
+                free(key);
+                *code = 1;
+                return true;
+            }
+        }
         if (sawInteger) {
             entry->integer = integerValue;
             if (integerValue) entry->integerBase = integerBase;
@@ -2089,6 +2274,12 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
             entry->is_float = floatValue;
             entry->float_exponential = floatExponential;
             entry->float_precision = floatPrecision;
+        }
+        if (sawBinary) {
+            entry->is_binary = binaryValue;
+        }
+        if (sawHexFloat) {
+            entry->is_hex_float = hexFloatValue;
         }
         if (sawCase) {
             entry->lowercase = caseMode == L'l';
@@ -2110,7 +2301,7 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
             free(key);
             *code = 1;
             return true;
-        } else if (!equal && (sawInteger || sawFloat || sawCase || sawAlignment)) {
+        } else if (!equal && (sawInteger || sawFloat || sawCase || sawAlignment || sawBinary || sawHexFloat)) {
             wchar_t* oldValue = SafeStrDup(entry->value);
             if (!oldValue || !shell->env->Set(shell->env, key, oldValue)) {
                 free(oldValue);
@@ -2173,6 +2364,10 @@ bool SetShellOption(IShell* shell, const wchar_t* name, bool enabled) {
     }
     if (wcscmp(name, L"vi") == 0) {
         if (enabled) shell->editMode = EDIT_MODE_VI;
+        return true;
+    }
+    if (wcscmp(name, L"posix") == 0) {
+        shell->posix = enabled;
         return true;
     }
     bool* slot = ShellOptionSlot(shell, name);
@@ -2335,7 +2530,7 @@ bool Builtin_Set(IShell* shell, CommandAST* cmd, int* code) {
         return true;
     }
 
-    if (firstArgument < cmd->argc || firstArgument == 2) {
+    if (firstArgument < cmd->argc || explicitParameters) {
         int count = cmd->argc - firstArgument;
         if (!Env_SetPositional(shell->env,
                 shell->env->positionalCount ? shell->env->positional[0] :
@@ -2820,6 +3015,13 @@ bool Builtin_Source(IShell* shell, CommandAST* cmd, int* code) {
             return true;
         }
     }
+    if (shell->sourceDepth >= 128) {
+        fwprintf(stderr, L"ksh: %ls: maximum source nesting depth exceeded\n", cmd->argv[0]);
+        for (int i = 0; i < savedCount; ++i) free(saved[i]);
+        *code = 1;
+        return true;
+    }
+
     if (cmd->argc > fileArgument + 1 &&
         !Env_SetPositional(shell->env,
             savedCount ? saved[0] : L"ksh",
@@ -2828,13 +3030,6 @@ bool Builtin_Source(IShell* shell, CommandAST* cmd, int* code) {
         for (int i = 0; i < savedCount; ++i) free(saved[i]);
         fwprintf(stderr, L"ksh: %ls: cannot set script parameters\n",
             cmd->argv[0]);
-        *code = 1;
-        return true;
-    }
-
-    if (shell->sourceDepth >= 128) {
-        fwprintf(stderr, L"ksh: %ls: maximum source nesting depth exceeded\n", cmd->argv[0]);
-        for (int i = 0; i < savedCount; ++i) free(saved[i]);
         *code = 1;
         return true;
     }
@@ -2964,8 +3159,7 @@ bool Builtin_Getopts(IShell* shell, CommandAST* cmd, int* code) {
     if (!option) {
         shell->getoptsOffset = 1;
         optind++;
-        if (optind - 1 < argumentCount)
-            argument = arguments[optind - 1];
+        argument = (optind - 1 < argumentCount) ? arguments[optind - 1] : NULL;
         if (!argument || argument[0] != L'-' || !argument[1] ||
             wcscmp(argument, L"--") == 0) {
             wchar_t optindBuffer[24];

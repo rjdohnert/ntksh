@@ -103,7 +103,8 @@ bool Batch_ApplyModifiers(IShell* shell, const wchar_t* value,
         }
         wcscpy_s(path, _countof(path), foundPath);
     }
-    if (wcschr(modifiers, L'f')) {
+    if (wcschr(modifiers, L'f') || wcschr(modifiers, L'd') ||
+        wcschr(modifiers, L'p') || wcschr(modifiers, L's')) {
         wchar_t fullPath[MAX_PATH * 2];
         DWORD length = GetFullPathNameW(path, _countof(fullPath), fullPath,
             NULL);
@@ -154,7 +155,7 @@ bool Batch_ApplyModifiers(IShell* shell, const wchar_t* value,
         wcschr(modifiers, L'z');
     bool hasFileData = hasMetadata &&
         GetFileAttributesExW(path, GetFileExInfoStandard, &data);
-    if (wcschr(modifiers, L'a')) {
+    if (wcschr(modifiers, L'a') && hasFileData) {
         static const struct {
             DWORD flag;
             wchar_t code;
@@ -204,7 +205,11 @@ bool Batch_ApplyModifiers(IShell* shell, const wchar_t* value,
         if (written < 0) return false;
         used += (size_t)written;
     }
-    if (!used) {
+    bool hasOutputModifier = wcschr(modifiers, L'd') || wcschr(modifiers, L'p') ||
+        wcschr(modifiers, L'n') || wcschr(modifiers, L'x') ||
+        wcschr(modifiers, L'a') || wcschr(modifiers, L't') ||
+        wcschr(modifiers, L'z');
+    if (!hasOutputModifier) {
         if (wcslen(path) >= outputCapacity) return false;
         wcscpy_s(output, outputCapacity, path);
     }
@@ -258,7 +263,8 @@ static bool Batch_AppendVariable(IShell* shell, BatchContext* context,
         if (start > total) start = total;
         if (*end == L',') {
             long long count = wcstoll(end + 1, NULL, 10);
-            stop = count < 0 ? total + count : start + count;
+            stop = count < 0 ? total + count :
+                (count > total - start ? total : start + count);
         }
         if (stop > total) stop = total;
         if (stop < start) stop = start;
@@ -403,8 +409,9 @@ wchar_t* Batch_Expand(IShell* shell, BatchContext* context,
                 i += input[i + 1] ? 2 : 1;
                 continue;
             } else if (current == L'!' && context->delayedExpansion) {
-                const wchar_t* close = wcschr(input + i + 1, L'!');
-                if (close) {
+                const wchar_t* close = input + i + 1;
+                while (*close && *close != L'\n' && *close != L'!') close++;
+                if (*close == L'!') {
                     size_t nameLength = (size_t)(close - (input + i + 1));
                     if (nameLength && !Batch_AppendVariable(shell, context,
                             input + i + 1, nameLength, &output, &length,
@@ -413,6 +420,8 @@ wchar_t* Batch_Expand(IShell* shell, BatchContext* context,
                     i = (size_t)(close - input) + 1;
                     continue;
                 }
+                if (!Batch_Append(&output, &length, &capacity, L"!", 1))
+                    goto fail;
                 i++;
                 continue;
             } else if (current == L'%' && input[i + 1] == L'%') {
@@ -458,11 +467,23 @@ wchar_t* Batch_Expand(IShell* shell, BatchContext* context,
                 modifiers[modifierLength++] =
                     (wchar_t)towlower(input[candidate++]);
             modifiers[modifierLength] = L'\0';
+            wchar_t searchVariable[128] = L"";
+            const wchar_t* searchPtr = NULL;
+            if (input[candidate] == L'$') {
+                const wchar_t* colon = wcschr(input + candidate + 1, L':');
+                if (colon && (size_t)(colon - (input + candidate + 1)) < _countof(searchVariable)) {
+                    size_t slen = (size_t)(colon - (input + candidate + 1));
+                    wcsncpy_s(searchVariable, _countof(searchVariable), input + candidate + 1, slen);
+                    searchVariable[slen] = L'\0';
+                    searchPtr = searchVariable;
+                    candidate = (size_t)(colon - input) + 1;
+                }
+            }
             if (input[candidate] >= L'0' && input[candidate] <= L'9') {
                 const wchar_t* value = Batch_GetArgument(context,
                     (unsigned int)(input[candidate] - L'0'), true);
                 wchar_t formatted[MAX_PATH * 2];
-                if (!Batch_ApplyModifiers(shell, value, modifiers, NULL,
+                if (!Batch_ApplyModifiers(shell, value, modifiers, searchPtr,
                         formatted, _countof(formatted)) ||
                     !Batch_Append(&output, &length, &capacity, formatted,
                         wcslen(formatted)))
@@ -495,8 +516,9 @@ wchar_t* Batch_Expand(IShell* shell, BatchContext* context,
             i += 2;
             continue;
         }
-        const wchar_t* close = wcschr(input + i + 1, L'%');
-        if (close && close > input + i + 1) {
+        const wchar_t* close = input + i + 1;
+        while (*close && *close != L'\n' && *close != L'%') close++;
+        if (*close == L'%' && close > input + i + 1) {
             if (!Batch_AppendVariable(shell, context, input + i + 1,
                     (size_t)(close - (input + i + 1)), &output, &length,
                     &capacity))

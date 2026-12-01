@@ -872,44 +872,62 @@ static void ForLoop_Execute(IShell* self, const wchar_t* varName, const wchar_t*
                 bool hasWildcard = (!self->noglob && !wasQuoted && Shell_HasWildcardPattern(token));
                 bool expandedGlob = false;
                 if (hasWildcard) {
-                    wchar_t dirPrefix[MAX_PATH] = {0};
+                    wchar_t dirPrefix[KSH_PATH_MAX] = {0};
                     const wchar_t* lastSlash = wcsrchr(token, L'\\');
                     if (!lastSlash) lastSlash = wcsrchr(token, L'/');
                     const wchar_t* patternLeaf = token;
                     if (lastSlash) {
                         size_t dlen = (size_t)(lastSlash - token + 1);
-                        wcsncpy_s(dirPrefix, MAX_PATH, token, dlen);
-                        patternLeaf = lastSlash + 1;
+                        if (dlen < _countof(dirPrefix)) {
+                            wcsncpy_s(dirPrefix, _countof(dirPrefix), token, dlen);
+                            patternLeaf = lastSlash + 1;
+                        }
                     }
-                    wchar_t searchQuery[MAX_PATH];
-                    swprintf_s(searchQuery, MAX_PATH, L"%ls*", dirPrefix[0] ? dirPrefix : L"");
-                    WIN32_FIND_DATAW wfd;
-                    HANDLE hF = FindFirstFileW(searchQuery, &wfd);
-                    if (hF != INVALID_HANDLE_VALUE) {
-                        wchar_t* matches[MAX_ARGS];
-                        int matchCount = 0;
-                        do {
-                            if (wcscmp(wfd.cFileName, L".") == 0 || wcscmp(wfd.cFileName, L"..") == 0) continue;
-                            if (wfd.cFileName[0] == L'.' && patternLeaf[0] != L'.') continue;
-                            if (CasePatternMatch(patternLeaf, wfd.cFileName)) {
-                                wchar_t full[MAX_PATH];
-                                swprintf_s(full, MAX_PATH, L"%ls%ls", dirPrefix, wfd.cFileName);
-                                if (matchCount < MAX_ARGS) matches[matchCount++] = SafeStrDup(full);
-                            }
-                        } while (FindNextFileW(hF, &wfd));
-                        FindClose(hF);
-                        if (matchCount > 0) {
-                            qsort(matches, matchCount, sizeof(wchar_t*), Shell_GlobSortCompare);
-                            for (int m = 0; m < matchCount; m++) {
-                                expandedGlob = true;
-                                self->env->Set(self->env, varName, matches[m]);
-                                *status = self->ExecuteLine(self, body);
-                                free(matches[m]);
-                                if (self->loopBreak > 0 || !self->running || g_interrupted) break;
-                                if (self->loopContinue > 0) {
-                                    self->loopContinue--;
-                                    if (self->loopContinue > 0) break;
-                                    continue;
+                    wchar_t searchQuery[KSH_PATH_MAX];
+                    if (swprintf_s(searchQuery, _countof(searchQuery), L"%ls*", dirPrefix[0] ? dirPrefix : L"") >= 0) {
+                        WIN32_FIND_DATAW wfd;
+                        HANDLE hF = FindFirstFileW(searchQuery, &wfd);
+                        if (hF != INVALID_HANDLE_VALUE) {
+                            wchar_t* matches[MAX_ARGS];
+                            int matchCount = 0;
+                            do {
+                                if (wcscmp(wfd.cFileName, L".") == 0 || wcscmp(wfd.cFileName, L"..") == 0) continue;
+                                if (wfd.cFileName[0] == L'.' && patternLeaf[0] != L'.') continue;
+                                if (CasePatternMatch(patternLeaf, wfd.cFileName)) {
+                                    wchar_t full[KSH_PATH_MAX];
+                                    if (swprintf_s(full, _countof(full), L"%ls%ls", dirPrefix, wfd.cFileName) >= 0) {
+                                        if (matchCount < MAX_ARGS) matches[matchCount++] = SafeStrDup(full);
+                                    }
+                                }
+                            } while (FindNextFileW(hF, &wfd));
+                            FindClose(hF);
+                            if (matchCount > 0) {
+                                qsort(matches, matchCount, sizeof(wchar_t*), Shell_GlobSortCompare);
+                                bool stopOuter = false;
+                                for (int m = 0; m < matchCount; m++) {
+                                    expandedGlob = true;
+                                    self->env->Set(self->env, varName, matches[m]);
+                                    *status = self->ExecuteLine(self, body);
+                                    if (self->loopBreak > 0 || !self->running || g_interrupted) {
+                                        if (self->loopBreak > 0) self->loopBreak--;
+                                        stopOuter = true;
+                                        break;
+                                    }
+                                    if (self->loopContinue > 0) {
+                                        self->loopContinue--;
+                                        if (self->loopContinue > 0) {
+                                            stopOuter = true;
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                }
+                                for (int m = 0; m < matchCount; m++) free(matches[m]);
+                                if (stopOuter) {
+                                    tIndex = 0;
+                                    tokenStarted = false;
+                                    wasQuoted = false;
+                                    break;
                                 }
                             }
                         }
@@ -1056,94 +1074,117 @@ static void SelectLoop_Execute(IShell* self, const wchar_t* varName, const wchar
     }
 }
 
-static bool ExtglobHelper(wchar_t op, const wchar_t* subList, size_t subListLen, const wchar_t* rest, const wchar_t* text) {
-    wchar_t alts[16][MAX_LINE_LEN];
+static bool ExtglobHelperDepth(wchar_t op, const wchar_t* subList, size_t subListLen, const wchar_t* rest, const wchar_t* text, int depth) {
+    if (depth > 64) return false;
+    wchar_t* alts[16] = {0};
     int altCount = 0;
-    size_t aIdx = 0;
+    size_t startIdx = 0;
     int pDepth = 0;
     for (size_t i = 0; i < subListLen && altCount < 16; i++) {
         wchar_t c = subList[i];
         if (c == L'(') pDepth++;
         else if (c == L')' && pDepth > 0) pDepth--;
         if (c == L'|' && pDepth == 0) {
-            alts[altCount][aIdx] = L'\0';
+            size_t len = i - startIdx;
+            alts[altCount] = (wchar_t*)malloc((len + 1) * sizeof(wchar_t));
+            if (!alts[altCount]) goto ext_oom;
+            if (len > 0) memcpy(alts[altCount], subList + startIdx, len * sizeof(wchar_t));
+            alts[altCount][len] = L'\0';
             altCount++;
-            aIdx = 0;
-            continue;
+            startIdx = i + 1;
         }
-        if (aIdx + 1 < MAX_LINE_LEN) alts[altCount][aIdx++] = c;
     }
     if (altCount < 16) {
-        alts[altCount][aIdx] = L'\0';
+        size_t len = subListLen - startIdx;
+        alts[altCount] = (wchar_t*)malloc((len + 1) * sizeof(wchar_t));
+        if (!alts[altCount]) goto ext_oom;
+        if (len > 0) memcpy(alts[altCount], subList + startIdx, len * sizeof(wchar_t));
+        alts[altCount][len] = L'\0';
         altCount++;
     }
 
     size_t tLen = wcslen(text);
+    wchar_t* pfx = (wchar_t*)malloc((tLen + 1) * sizeof(wchar_t));
+    if (!pfx) goto ext_oom;
+    bool matched = false;
 
     if (op == L'@') {
-        for (int a = 0; a < altCount; a++) {
+        for (int a = 0; a < altCount && !matched; a++) {
             for (size_t k = 0; k <= tLen; k++) {
-                wchar_t pfx[MAX_LINE_LEN];
-                if (k >= MAX_LINE_LEN) break;
-                wcsncpy_s(pfx, _countof(pfx), text, k);
-                if (CasePatternMatch(alts[a], pfx)) {
-                    if (CasePatternMatch(rest, text + k)) return true;
-                }
-            }
-        }
-        return false;
-    } else if (op == L'?') {
-        if (CasePatternMatch(rest, text)) return true;
-        for (int a = 0; a < altCount; a++) {
-            for (size_t k = 1; k <= tLen; k++) {
-                wchar_t pfx[MAX_LINE_LEN];
-                if (k >= MAX_LINE_LEN) break;
-                wcsncpy_s(pfx, _countof(pfx), text, k);
-                if (CasePatternMatch(alts[a], pfx)) {
-                    if (CasePatternMatch(rest, text + k)) return true;
-                }
-            }
-        }
-        return false;
-    } else if (op == L'*' || op == L'+') {
-        if (op == L'*' && CasePatternMatch(rest, text)) return true;
-        for (int a = 0; a < altCount; a++) {
-            for (size_t k = 1; k <= tLen; k++) {
-                wchar_t pfx[MAX_LINE_LEN];
-                if (k >= MAX_LINE_LEN) break;
-                wcsncpy_s(pfx, _countof(pfx), text, k);
-                if (CasePatternMatch(alts[a], pfx)) {
-                    if (CasePatternMatch(rest, text + k)) return true;
-                    if (ExtglobHelper(L'+', subList, subListLen, rest, text + k)) return true;
-                }
-            }
-        }
-        return false;
-    } else if (op == L'!') {
-        if (!*rest) {
-            for (int a = 0; a < altCount; a++) {
-                if (CasePatternMatch(alts[a], text)) return false;
-            }
-            return true;
-        }
-        for (size_t k = (tLen > 0 ? 1 : 0); k <= tLen; k++) {
-            wchar_t pfx[MAX_LINE_LEN];
-            if (k >= MAX_LINE_LEN) break;
-            wcsncpy_s(pfx, _countof(pfx), text, k);
-            bool anyMatch = false;
-            for (int a = 0; a < altCount; a++) {
-                if (CasePatternMatch(alts[a], pfx)) {
-                    anyMatch = true;
+                if (k > 0) memcpy(pfx, text, k * sizeof(wchar_t));
+                pfx[k] = L'\0';
+                if (CasePatternMatch(alts[a], pfx) && CasePatternMatch(rest, text + k)) {
+                    matched = true;
                     break;
                 }
             }
-            if (!anyMatch) {
-                if (CasePatternMatch(rest, text + k)) return true;
+        }
+    } else if (op == L'?') {
+        if (CasePatternMatch(rest, text)) matched = true;
+        for (int a = 0; a < altCount && !matched; a++) {
+            for (size_t k = 1; k <= tLen; k++) {
+                memcpy(pfx, text, k * sizeof(wchar_t));
+                pfx[k] = L'\0';
+                if (CasePatternMatch(alts[a], pfx) && CasePatternMatch(rest, text + k)) {
+                    matched = true;
+                    break;
+                }
             }
         }
-        return false;
+    } else if (op == L'*' || op == L'+') {
+        if (op == L'*' && CasePatternMatch(rest, text)) matched = true;
+        for (int a = 0; a < altCount && !matched; a++) {
+            for (size_t k = 1; k <= tLen; k++) {
+                memcpy(pfx, text, k * sizeof(wchar_t));
+                pfx[k] = L'\0';
+                if (CasePatternMatch(alts[a], pfx)) {
+                    if (CasePatternMatch(rest, text + k) ||
+                        ExtglobHelperDepth(L'+', subList, subListLen, rest, text + k, depth + 1)) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+    } else if (op == L'!') {
+        if (!*rest) {
+            matched = true;
+            for (int a = 0; a < altCount; a++) {
+                if (CasePatternMatch(alts[a], text)) {
+                    matched = false;
+                    break;
+                }
+            }
+        } else {
+            for (size_t k = (tLen > 0 ? 1 : 0); k <= tLen; k++) {
+                if (k > 0) memcpy(pfx, text, k * sizeof(wchar_t));
+                pfx[k] = L'\0';
+                bool anyMatch = false;
+                for (int a = 0; a < altCount; a++) {
+                    if (CasePatternMatch(alts[a], pfx)) {
+                        anyMatch = true;
+                        break;
+                    }
+                }
+                if (!anyMatch && CasePatternMatch(rest, text + k)) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
     }
+
+    free(pfx);
+    for (int a = 0; a < altCount; a++) free(alts[a]);
+    return matched;
+
+ext_oom:
+    for (int a = 0; a < altCount; a++) free(alts[a]);
     return false;
+}
+
+static bool ExtglobHelper(wchar_t op, const wchar_t* subList, size_t subListLen, const wchar_t* rest, const wchar_t* text) {
+    return ExtglobHelperDepth(op, subList, subListLen, rest, text, 0);
 }
 
 static bool MatchCharClass(const wchar_t* cls, size_t clsLen, wchar_t ch) {
@@ -1354,9 +1395,20 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
 
             wchar_t savedDir[MAX_PATH];
             GetCurrentDirectoryW(MAX_PATH, savedDir);
+            int savedStdin = _dup(0);
+            int savedStdout = _dup(1);
+            int savedStderr = _dup(2);
+            unsigned int savedMask = self->fileMask;
 
+            IShell* savedActive = g_active_shell;
             IShell* subshell = CreateShell();
             if (subshell) {
+                subshell->isSubshell = true;
+                subshell->posix = self->posix;
+                Env_SetPositional(subshell->env,
+                    self->env->positional[0],
+                    self->env->positionalCount,
+                    self->env->positionalCount > 0 ? &self->env->positional[1] : NULL);
                 for (EnvEntry* e = self->env->head; e; e = e->next) {
                     subshell->env->Set(subshell->env, e->key, e->value);
                 }
@@ -1366,7 +1418,28 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
                 for (ShellAlias* al = self->aliases; al; al = al->next) {
                     Shell_SetAlias(subshell, al->name, al->value);
                 }
-                subshell->types = self->types;
+                for (ShellTypeDef* td = self->types; td; td = td->next) {
+                    ShellTypeMember* headCopy = NULL;
+                    ShellTypeMember** tailCopy = &headCopy;
+                    for (ShellTypeMember* m = td->members; m; m = m->next) {
+                        ShellTypeMember* mc = (ShellTypeMember*)calloc(1, sizeof(ShellTypeMember));
+                        if (!mc) break;
+                        wcscpy_s(mc->name, _countof(mc->name), m->name);
+                        wcscpy_s(mc->defaultValue, _countof(mc->defaultValue), m->defaultValue);
+                        mc->isFunction = m->isFunction;
+                        if (m->functionBody) mc->functionBody = SafeStrDup(m->functionBody);
+                        *tailCopy = mc;
+                        tailCopy = &mc->next;
+                    }
+                    if (!Shell_RegisterType(subshell, td->name, headCopy)) {
+                        while (headCopy) {
+                            ShellTypeMember* nx = headCopy->next;
+                            free(headCopy->functionBody);
+                            free(headCopy);
+                            headCopy = nx;
+                        }
+                    }
+                }
                 subshell->last_status = self->last_status;
                 *status = subshell->ExecuteLine(subshell, subCmd);
                 self->last_status = *status;
@@ -1376,7 +1449,13 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
                     SetEnvironmentVariableW(e->key, orig);
                 }
                 subshell->Destroy(subshell);
+                g_active_shell = savedActive;
+                if (savedActive) Module_Init(savedActive);
             }
+            if (savedStdin >= 0) { _dup2(savedStdin, 0); _close(savedStdin); }
+            if (savedStdout >= 0) { _dup2(savedStdout, 1); _close(savedStdout); }
+            if (savedStderr >= 0) { _dup2(savedStderr, 2); _close(savedStderr); }
+            self->fileMask = savedMask;
             SetCurrentDirectoryW(savedDir);
             return true;
         }
@@ -2377,9 +2456,9 @@ static DWORD WINAPI CaptureReaderThread(LPVOID lpParam) {
     char buffer[4096];
     DWORD bytesRead = 0;
     while (ReadFile(arg->hPipe, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0) {
-        if (arg->totalBytes >= 64 * 1024 * 1024) break;
+        if (arg->totalBytes >= 64 * 1024 * 1024) continue;
         char* newOutput = (char*)realloc(arg->outputA, arg->totalBytes + bytesRead + 1);
-        if (!newOutput) break;
+        if (!newOutput) continue;
         arg->outputA = newOutput;
         memcpy(arg->outputA + arg->totalBytes, buffer, bytesRead);
         arg->totalBytes += bytesRead;
@@ -2540,10 +2619,14 @@ int Shell_RunScript(IShell* self, const wchar_t* filename) {
                     if (_wcsnicmp(cmdName, L"sh", 2) != 0 &&
                         _wcsnicmp(cmdName, L"bash", 4) != 0 &&
                         _wcsnicmp(cmdName, L"ksh", 3) != 0) {
-                        wchar_t execBuf[MAX_LINE_LEN];
-                        swprintf_s(execBuf, _countof(execBuf), L"%ls \"%ls\"", cmdName, filename);
+                        wchar_t execBuf[MAX_LINE_LEN] = {0};
+                        if (Ksh_AppendShellWord(execBuf, _countof(execBuf), cmdName) &&
+                            Ksh_AppendShellWord(execBuf, _countof(execBuf), filename)) {
+                            fclose(fp);
+                            return self->ExecuteLine(self, execBuf);
+                        }
                         fclose(fp);
-                        return self->ExecuteLine(self, execBuf);
+                        return 1;
                     }
                 } else if (!wcsstr(interp, L"sh") && !wcsstr(interp, L"ksh") && !wcsstr(interp, L"bash")) {
                     const wchar_t* baseInterp = wcsrchr(interp, L'/');
@@ -2554,10 +2637,14 @@ int Shell_RunScript(IShell* self, const wchar_t* filename) {
                     wchar_t* space = wcschr(interpName, L' ');
                     if (space) *space = L'\0';
                     if (*interpName) {
-                        wchar_t execBuf[MAX_LINE_LEN];
-                        swprintf_s(execBuf, _countof(execBuf), L"%ls \"%ls\"", interpName, filename);
+                        wchar_t execBuf[MAX_LINE_LEN] = {0};
+                        if (Ksh_AppendShellWord(execBuf, _countof(execBuf), interpName) &&
+                            Ksh_AppendShellWord(execBuf, _countof(execBuf), filename)) {
+                            fclose(fp);
+                            return self->ExecuteLine(self, execBuf);
+                        }
                         fclose(fp);
-                        return self->ExecuteLine(self, execBuf);
+                        return 1;
                     }
                 }
                 continue;
@@ -2943,9 +3030,12 @@ void Shell_LoadKshrc(IShell* shell) {
 
 void Shell_Destroy(IShell* self) {
     if (!self) return;
-    Module_Cleanup();
-    if (!self->execReplaced) Shell_FireTrap(self, L"EXIT");
-    Shell_FreeTraps();
+    if (!self->isSubshell) {
+        if (!self->execReplaced) Shell_FireTrap(self, L"EXIT");
+        Module_Cleanup();
+        Shell_FreeTraps();
+        Ksh_HeredocCleanupAll();
+    }
     Shell_ProcessProcSubstCleanup(self);
     for (int n = 3; n < KSH_FD_COUNT; n++) {
         if (self->fdTable[n]) {
@@ -2998,7 +3088,8 @@ void Shell_Destroy(IShell* self) {
     if (self->executor) self->executor->Destroy(self->executor);
     if (self->parser) self->parser->Destroy(self->parser);
     if (self->env) self->env->Destroy(self->env);
-    History_Cleanup();
+    if (!self->isSubshell) History_Cleanup();
+    if (g_active_shell == self) g_active_shell = NULL;
     free(self);
 }
 
@@ -3027,6 +3118,7 @@ IShell* CreateShell(void) {
     shell->running = true;
     shell->last_status = 0;
     shell->fileMask = 0022;
+    shell->posix = false;
     const ShellLimit defaultLimits[SHELL_LIMIT_COUNT] = {
         {L'c', L"core file size", ULLONG_MAX, ULLONG_MAX},
         {L'd', L"data segment size", ULLONG_MAX, ULLONG_MAX},
@@ -3061,13 +3153,14 @@ IShell* CreateShell(void) {
     shell->ExecuteLine = Shell_ExecuteLine;
     shell->Destroy = Shell_Destroy;
 
-    const wchar_t* editor = shell->env->Get(shell->env, L"VISUAL");
-    if (!editor) editor = shell->env->Get(shell->env, L"EDITOR");
-    if (editor && wcsstr(editor, L"vi")) {
+    wchar_t* editorAlloc = GetEnvironmentValue(L"VISUAL");
+    if (!editorAlloc) editorAlloc = GetEnvironmentValue(L"EDITOR");
+    if (editorAlloc && wcsstr(editorAlloc, L"vi")) {
         shell->editMode = EDIT_MODE_VI;
     } else {
         shell->editMode = EDIT_MODE_EMACS;
     }
+    free(editorAlloc);
 
     /* Initialize environment */
     if (!shell->env->Set(shell->env, L"SHELL", L"ksh") ||

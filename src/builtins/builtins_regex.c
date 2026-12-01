@@ -366,8 +366,8 @@ static RxNode* RxParseAtom(RxParser* ps, RxSeq* seq, int depth) {
             return NULL;
         }
         ps->p += ps->ere ? 1 : 2;
-        g->group = idx;
-        ps->closed_groups = idx;
+        g->group = (idx < REGEX_GROUPS) ? idx : -1;
+        if (idx < REGEX_GROUPS) ps->closed_groups = idx;
         return g;
     }
     if (c == L'[') return RxParseBracket(ps);
@@ -560,14 +560,14 @@ static bool RxRun(RxCtx* c, const RxCont* k, size_t pos) {
         case RXK_GROUP: {
             int g = k->node->group;
             size_t os = 0, oe = 0;
-            if (g >= 0) {
+            if (g >= 0 && g < REGEX_GROUPS) {
                 os = c->cs[g];
                 oe = c->ce[g];
                 c->cs[g] = k->start;
                 c->ce[g] = pos;
             }
             bool r = RxRun(c, k->up, pos);
-            if (!r && g >= 0) {
+            if (!r && g >= 0 && g < REGEX_GROUPS) {
                 c->cs[g] = os;
                 c->ce[g] = oe;
             }

@@ -91,6 +91,7 @@ typedef struct GrepState {
     bool ignore_binary;
     bool binary;
     bool null_sep;
+    bool null_data;
     bool initial_tab;
     bool byte_off;
     bool context;
@@ -184,13 +185,35 @@ static bool GrepAddText(GrepState* st, const wchar_t* text) {
 }
 
 /* Reads one line (without its terminator). Grows *buf as needed. */
-static bool GrepReadLine(FILE* fp, wchar_t** buf, size_t* cap, size_t* len) {
+static bool GrepReadLine(FILE* fp, wchar_t** buf, size_t* cap, size_t* len, bool nul_delim) {
     if (!*buf) {
         *cap = 256;
         *buf = malloc(*cap * sizeof(wchar_t));
         if (!*buf) return false;
     }
     size_t n = 0;
+    if (nul_delim) {
+        wint_t ch;
+        while ((ch = fgetwc(fp)) != WEOF) {
+            if (*cap - n < 2) {
+                size_t ncap = *cap * 2;
+                wchar_t* grown = realloc(*buf, ncap * sizeof(wchar_t));
+                if (!grown) return false;
+                *buf = grown;
+                *cap = ncap;
+            }
+            if (ch == L'\0') {
+                (*buf)[n] = L'\0';
+                *len = n;
+                return true;
+            }
+            (*buf)[n++] = (wchar_t)ch;
+        }
+        if (n == 0) return false;
+        (*buf)[n] = L'\0';
+        *len = n;
+        return true;
+    }
     for (;;) {
         if (*cap - n < 2) {
             size_t ncap = *cap * 2;
@@ -221,7 +244,7 @@ static bool GrepAddFile(GrepState* st, const wchar_t* fname) {
     wchar_t* buf = NULL;
     size_t cap = 0, len = 0;
     bool ok = true;
-    while (GrepReadLine(fp, &buf, &cap, &len)) {
+    while (GrepReadLine(fp, &buf, &cap, &len, false)) {
         if (!GrepAddPattern(st, buf, len)) { ok = false; break; }
     }
     free(buf);
@@ -355,7 +378,7 @@ static long GrepSearchStream(GrepState* st, FILE* fp, const wchar_t* name, bool 
 
     if (st->before > 0) hist = calloc((size_t)st->before, sizeof(*hist));
 
-    while (!max_hit && GrepReadLine(fp, &buf, &cap, &len)) {
+    while (!max_hit && GrepReadLine(fp, &buf, &cap, &len, st->null_data)) {
         no++;
         size_t line_byte = byte_pos;
         if (st->byte_off) byte_pos += GrepUtf8Len(buf, len) + 1;
@@ -475,7 +498,9 @@ static void GrepSearchPath(GrepState* st, const wchar_t* path, const wchar_t* di
         if (h == INVALID_HANDLE_VALUE) return;
         do {
             if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                if (!(st->symlinks == 1 || (st->symlinks == 2 && st->depth == 0))) continue;
+            }
             size_t child_len = plen + wcslen(fd.cFileName) + 2;
             wchar_t* child = malloc(child_len * sizeof(wchar_t));
             wchar_t* child_display = NULL;
@@ -499,8 +524,19 @@ static void GrepSearchPath(GrepState* st, const wchar_t* path, const wchar_t* di
         FindClose(h);
         return;
     }
-    FILE* fp = _wfsopen(path, L"rt, ccs=UTF-8", _SH_DENYNO);
-    if (!fp) fp = _wfsopen(path, L"r", _SH_DENYNO);
+    if (st->ignore_binary) {
+        FILE* bfp = _wfsopen(path, L"rb", _SH_DENYNO);
+        if (bfp) {
+            char probe[4096];
+            size_t pn = fread(probe, 1, sizeof(probe), bfp);
+            fclose(bfp);
+            for (size_t k = 0; k < pn; k++) {
+                if (probe[k] == '\0') return;
+            }
+        }
+    }
+    FILE* fp = _wfsopen(path, st->binary ? L"rb" : L"rt, ccs=UTF-8", _SH_DENYNO);
+    if (!fp) fp = _wfsopen(path, st->binary ? L"rb" : L"r", _SH_DENYNO);
     if (!fp) {
         GrepError(st, L"grep: %ls: Permission denied\n", path);
         st->error = true;
@@ -541,6 +577,7 @@ static bool GrepApply(GrepState* st, wchar_t c, const wchar_t* val) {
     case L'H': st->with_names = true; st->no_names = false; break;
     case L'h': st->no_names = true; st->with_names = false; break;
     case L'Z': st->null_sep = true; break;
+    case L'z': st->null_data = true; break;
     case L'b': st->byte_off = true; break;
     case L'T': st->initial_tab = true; break;
     case L'r': case L'R': st->recursive = true; break;

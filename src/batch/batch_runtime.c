@@ -56,6 +56,7 @@ bool Batch_SetVariable(IShell* shell, BatchContext* context,
 bool Batch_EndLocal(IShell* shell, BatchContext* context) {
     BatchLocalFrame* frame = context->localFrame;
     if (!frame) return false;
+    bool ok = true;
     for (BatchVariableChange* change = frame->changes; change;
         change = change->next) {
         bool success = change->existed ?
@@ -64,13 +65,13 @@ bool Batch_EndLocal(IShell* shell, BatchContext* context) {
         if (!success) {
             fwprintf(stderr, L"ksh: endlocal: cannot restore %ls\n",
                 change->name);
-            return false;
+            ok = false;
         }
     }
     context->localFrame = frame->parent;
     context->delayedExpansion = frame->delayedExpansion;
     Batch_FreeLocalFrame(frame);
-    return true;
+    return ok;
 }
 
 bool Batch_PushLine(BatchFileLines* lines, const wchar_t* text) {
@@ -129,14 +130,26 @@ bool Batch_IsCommand(const wchar_t* line, const wchar_t* name,
     size_t length = wcslen(name);
     if (_wcsnicmp(line, name, length) != 0) return false;
     wchar_t after = line[length];
+    bool isEcho = (_wcsicmp(name, L"echo") == 0);
+    bool isCd = (_wcsicmp(name, L"cd") == 0 || _wcsicmp(name, L"chdir") == 0);
     if (after && !iswspace(after) && after != L'/') {
-        if (_wcsicmp(name, L"echo") == 0) {
+        if (isEcho) {
             if (after != L'.' && after != L':') return false;
+        } else if (isCd) {
+            if (after != L'.' && after != L'\\') return false;
         } else {
             return false;
         }
     }
-    if (rest) *rest = Batch_SkipSpaces(line + length);
+    if (rest) {
+        if (isEcho) {
+            const wchar_t* r = line + length;
+            if (*r && iswspace(*r)) r++;
+            *rest = r;
+        } else {
+            *rest = Batch_SkipSpaces(line + length);
+        }
+    }
     return true;
 }
 
@@ -452,9 +465,11 @@ static bool Batch_CombineDestination(const wchar_t* destination,
 static bool Batch_ConfirmOverwrite(const wchar_t* path, bool* overwriteAll) {
     wprintf(L"Overwrite %ls (Yes/No/All)? ", path);
     fflush(stdout);
-    wint_t response = towupper(fgetwc(stdin));
-    wint_t character;
-    while ((character = fgetwc(stdin)) != WEOF && character != L'\n') { }
+    wint_t ch = fgetwc(stdin);
+    wint_t response = (ch == WEOF) ? WEOF : towupper(ch);
+    while (ch != WEOF && ch != L'\n') {
+        ch = fgetwc(stdin);
+    }
     *overwriteAll = response == L'A';
     return response == L'Y' || *overwriteAll;
 }
@@ -667,15 +682,20 @@ int Batch_CopyMove(IShell* shell, const wchar_t* rest, bool move) {
             fwprintf(stderr, L"ksh: batch copy: cannot open destination: %ls\n", destination);
             return 1;
         }
-        char buf[4096];
-        while (fgets(buf, sizeof(buf), stdin)) {
-            char* cz = strchr(buf, 0x1A); /* Ctrl+Z */
-            if (cz) {
-                *cz = '\0';
-                fputs(buf, outFp);
-                break;
+        wchar_t wbuf[4096];
+        while (fgetws(wbuf, _countof(wbuf), stdin)) {
+            wchar_t* cz = wcschr(wbuf, 0x1A); /* Ctrl+Z */
+            if (cz) *cz = L'\0';
+            int nbytes = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, NULL, 0, NULL, NULL);
+            if (nbytes > 1) {
+                char* u8 = (char*)malloc((size_t)nbytes);
+                if (u8) {
+                    WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, u8, nbytes, NULL, NULL);
+                    fwrite(u8, 1, (size_t)(nbytes - 1), outFp);
+                    free(u8);
+                }
             }
-            fputs(buf, outFp);
+            if (cz) break;
         }
         fclose(outFp);
         wprintf(L"        1 file(s) copied.\n");
@@ -690,7 +710,20 @@ int Batch_CopyMove(IShell* shell, const wchar_t* rest, bool move) {
         char buf[4096];
         size_t nr;
         while ((nr = fread(buf, 1, sizeof(buf), inFp)) > 0) {
-            fwrite(buf, 1, nr, stdout);
+            int wlen = MultiByteToWideChar(CP_UTF8, 0, buf, (int)nr, NULL, 0);
+            if (wlen <= 0) wlen = MultiByteToWideChar(CP_ACP, 0, buf, (int)nr, NULL, 0);
+            if (wlen > 0) {
+                wchar_t* wbuf = (wchar_t*)malloc(((size_t)wlen + 1) * sizeof(wchar_t));
+                if (wbuf) {
+                    int converted = MultiByteToWideChar(CP_UTF8, 0, buf, (int)nr, wbuf, wlen);
+                    if (converted <= 0) converted = MultiByteToWideChar(CP_ACP, 0, buf, (int)nr, wbuf, wlen);
+                    if (converted > 0) {
+                        wbuf[converted] = L'\0';
+                        fputws(wbuf, stdout);
+                    }
+                    free(wbuf);
+                }
+            }
         }
         fclose(inFp);
         wprintf(L"        1 file(s) copied.\n");
@@ -1055,9 +1088,11 @@ bool Batch_IsProtectedDeleteTarget(const wchar_t* directory) {
 bool Batch_ConfirmRecursiveDelete(const wchar_t* directory) {
     wprintf(L"%ls, Are you sure (Y/N)? ", directory);
     fflush(stdout);
-    wint_t response = towupper(fgetwc(stdin));
-    wint_t character;
-    while ((character = fgetwc(stdin)) != WEOF && character != L'\n') { }
+    wint_t ch = fgetwc(stdin);
+    wint_t response = (ch == WEOF) ? WEOF : towupper(ch);
+    while (ch != WEOF && ch != L'\n') {
+        ch = fgetwc(stdin);
+    }
     return response == L'Y';
 }
 
@@ -1105,8 +1140,10 @@ static bool Batch_DeletePatternInDirectory(const wchar_t* directory,
     DWORD requiredAttributes, DWORD excludedAttributes, unsigned int depth,
     unsigned long* deleted) {
     if (depth > 64) return false;
+    size_t dlen = wcslen(directory);
+    const wchar_t* sep = (dlen > 0 && (directory[dlen - 1] == L'\\' || directory[dlen - 1] == L'/')) ? L"" : L"\\";
     wchar_t query[MAX_PATH * 2];
-    if (swprintf_s(query, _countof(query), L"%ls\\%ls", directory,
+    if (swprintf_s(query, _countof(query), L"%ls%ls%ls", directory, sep,
             pattern) < 0)
         return false;
     WIN32_FIND_DATAW data;
@@ -1119,15 +1156,18 @@ static bool Batch_DeletePatternInDirectory(const wchar_t* directory,
                     requiredAttributes, excludedAttributes))
                 continue;
             wchar_t path[MAX_PATH * 2];
-            if (swprintf_s(path, _countof(path), L"%ls\\%ls", directory,
+            if (swprintf_s(path, _countof(path), L"%ls%ls%ls", directory, sep,
                     data.cFileName) < 0) {
                 success = false;
                 continue;
             }
             if (prompt) {
                 wprintf(L"%ls, Delete (Y/N)? ", path);
-                wint_t response = towupper(getwchar());
-                while (getwchar() != L'\n' && !feof(stdin)) { }
+                wint_t ch = fgetwc(stdin);
+                wint_t response = (ch == WEOF) ? WEOF : towupper(ch);
+                while (ch != WEOF && ch != L'\n') {
+                    ch = fgetwc(stdin);
+                }
                 if (response != L'Y') continue;
             }
             if ((data.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && force)
@@ -1222,14 +1262,23 @@ int Batch_DeleteFiles(const wchar_t* rest) {
         wchar_t pattern[MAX_LINE_LEN];
         if (separator) {
             size_t prefixLength = (size_t)(separator - paths[i]);
-            if (prefixLength >= _countof(directory) ||
-                wcslen(separator + 1) >= _countof(pattern)) {
-                free(paths);
-                return 2;
+            if (prefixLength == 0) {
+                wcscpy_s(directory, _countof(directory), L"\\");
+                if (wcslen(separator + 1) >= _countof(pattern)) {
+                    free(paths);
+                    return 2;
+                }
+                wcscpy_s(pattern, _countof(pattern), separator + 1);
+            } else {
+                if (prefixLength >= _countof(directory) ||
+                    wcslen(separator + 1) >= _countof(pattern)) {
+                    free(paths);
+                    return 2;
+                }
+                memcpy(directory, paths[i], prefixLength * sizeof(wchar_t));
+                directory[prefixLength] = L'\0';
+                wcscpy_s(pattern, _countof(pattern), separator + 1);
             }
-            memcpy(directory, paths[i], prefixLength * sizeof(wchar_t));
-            directory[prefixLength] = L'\0';
-            wcscpy_s(pattern, _countof(pattern), separator + 1);
         } else {
             if (!GetCurrentDirectoryW(_countof(directory), directory)) {
                 free(paths);
@@ -1420,6 +1469,9 @@ static int Batch_CallLabel(IShell* shell, BatchContext* context,
     return status;
 }
 
+static bool Batch_FindExecutable(const wchar_t* name, wchar_t* result,
+    size_t capacity);
+
 static int Batch_ExecuteCall(IShell* shell, BatchContext* context,
     const BatchFileLines* lines, const wchar_t* rest) {
     if (!*rest) return 0;
@@ -1430,10 +1482,21 @@ static int Batch_ExecuteCall(IShell* shell, BatchContext* context,
     const wchar_t* start = Batch_SkipSpaces(target);
     bool label = start[0] == L':' && start[1];
     wchar_t first[MAX_LINE_LEN] = { 0 };
+    wchar_t resolvedBatch[MAX_PATH * 2] = { 0 };
     const wchar_t* firstCursor = start;
     if (!label) Batch_ReadWord(&firstCursor, first, _countof(first));
+    bool isBatchTarget = false;
+    if (!label && first[0]) {
+        if (Batch_FindExecutable(first, resolvedBatch, _countof(resolvedBatch)) &&
+            IsBatchFileName(resolvedBatch)) {
+            isBatchTarget = true;
+        } else if (IsBatchFileName(first)) {
+            wcscpy_s(resolvedBatch, _countof(resolvedBatch), first);
+            isBatchTarget = true;
+        }
+    }
     int status;
-    if (label || IsBatchFileName(first)) {
+    if (label || isBatchTarget) {
         wchar_t* arguments[MAX_ARGS] = { 0 };
         int argumentCount = 0;
         wchar_t word[MAX_LINE_LEN];
@@ -1449,7 +1512,7 @@ static int Batch_ExecuteCall(IShell* shell, BatchContext* context,
             status = Batch_CallLabel(shell, context, lines, arguments,
                 argumentCount);
         else
-            status = Shell_RunBatch(shell, first, argumentCount - 1,
+            status = Shell_RunBatch(shell, resolvedBatch, argumentCount - 1,
                 argumentCount > 1 ? &arguments[1] : NULL);
         for (int i = 0; i < argumentCount; ++i) free(arguments[i]);
     } else {
@@ -2370,6 +2433,10 @@ int Batch_ExecuteStatements(IShell* shell, BatchContext* context,
             }
             if (compound) continue;
             if (c == L'&') {
+                if (i > position && (text[i - 1] == L'>' || text[i - 1] == L'<') &&
+                    (iswdigit(text[i + 1]) || text[i + 1] == L'-')) {
+                    continue;
+                }
                 operation = text[i + 1] == L'&' ? L'&' : L';';
                 operatorLength = operation == L'&' ? 2 : 1;
                 end = i;

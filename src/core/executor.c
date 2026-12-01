@@ -270,19 +270,7 @@ int ExecuteBuiltinWithRedirections(IShell* shell, CommandAST* cmd,
         }
     }
 
-    if (cmd->err_to_out && !cmd->err_to_out_before_out) {
-        if (_dup2(_fileno(stdout), _fileno(stderr)) < 0) {
-            fwprintf(stderr, L"ksh: cannot redirect standard error\n");
-            goto cleanup;
-        }
-        errChanged = true;
-    } else if (cmd->out_to_err && !cmd->out_to_err_before_err) {
-        if (_dup2(_fileno(stderr), _fileno(stdout)) < 0) {
-            fwprintf(stderr, L"ksh: cannot redirect standard output\n");
-            goto cleanup;
-        }
-        outputChanged = true;
-    } else if (cmd->err_redirect) {
+    if (cmd->err_redirect) {
         int flags = _O_WRONLY | _O_CREAT | _O_BINARY |
             (cmd->append_err ? _O_APPEND : _O_TRUNC);
         errFd = NoclobberBlocks(shell, cmd->err_redirect, cmd->append_err) ? -1 :
@@ -304,7 +292,21 @@ int ExecuteBuiltinWithRedirections(IShell* shell, CommandAST* cmd,
         }
     }
 
-    if (IsBatchFileName(cmd->argv[0])) {
+    if (cmd->err_to_out && !cmd->err_to_out_before_out) {
+        if (_dup2(_fileno(stdout), _fileno(stderr)) < 0) {
+            fwprintf(stderr, L"ksh: cannot redirect standard error\n");
+            goto cleanup;
+        }
+        errChanged = true;
+    } else if (cmd->out_to_err && !cmd->out_to_err_before_err) {
+        if (_dup2(_fileno(stderr), _fileno(stdout)) < 0) {
+            fwprintf(stderr, L"ksh: cannot redirect standard output\n");
+            goto cleanup;
+        }
+        outputChanged = true;
+    }
+
+    if (!shell->posix && IsBatchFileName(cmd->argv[0])) {
         *outCode = Shell_RunBatch(shell, cmd->argv[0], cmd->argc - 1,
             cmd->argc > 1 ? &cmd->argv[1] : NULL);
         status = 0;
@@ -571,7 +573,9 @@ static bool TryExecuteAssignment(IShell* shell, CommandAST* cmd, int* out_code) 
         wchar_t name[256];
         wcsncpy_s(name, 256, arg, nameLen);
         const wchar_t* rval = e + 1;
-        Shell_CopyCompound(shell, name, rval);
+        if (IsValidIdentifier(rval)) {
+            Shell_CopyCompound(shell, name, rval);
+        }
         shell->env->Set(shell->env, name, rval);
     }
 
@@ -667,12 +671,48 @@ static int ExecuteSingleCommandCore(IShell* shell, CommandAST* cmd, HANDLE hIn, 
                 }
             }
         }
+
+        /* Type Discipline Hooks: invoke .create or .init lifecycle hooks */
+        wchar_t hookFn[256];
+        swprintf_s(hookFn, _countof(hookFn), L"%ls.create", instName);
+        if (Shell_HasFunction(shell, hookFn)) {
+            CommandAST hookCmd = {0};
+            hookCmd.argc = 1;
+            hookCmd.argv[0] = hookFn;
+            Shell_InvokeFunction(shell, &hookCmd);
+        } else {
+            swprintf_s(hookFn, _countof(hookFn), L"%ls.init", instName);
+            if (Shell_HasFunction(shell, hookFn)) {
+                CommandAST hookCmd = {0};
+                hookCmd.argc = 1;
+                hookCmd.argv[0] = hookFn;
+                Shell_InvokeFunction(shell, &hookCmd);
+            } else {
+                swprintf_s(hookFn, _countof(hookFn), L"%ls.create", typeDef->name);
+                if (Shell_HasFunction(shell, hookFn)) {
+                    CommandAST hookCmd = {0};
+                    hookCmd.argc = 2;
+                    hookCmd.argv[0] = hookFn;
+                    hookCmd.argv[1] = instName;
+                    Shell_InvokeFunction(shell, &hookCmd);
+                } else {
+                    swprintf_s(hookFn, _countof(hookFn), L"%ls.init", typeDef->name);
+                    if (Shell_HasFunction(shell, hookFn)) {
+                        CommandAST hookCmd = {0};
+                        hookCmd.argc = 2;
+                        hookCmd.argv[0] = hookFn;
+                        hookCmd.argv[1] = instName;
+                        Shell_InvokeFunction(shell, &hookCmd);
+                    }
+                }
+            }
+        }
         return 0;
     }
 
     int builtin_code = 0;
     if (IsBuiltinCommand(cmd) || Shell_HasFunction(shell, cmd->argv[0]) ||
-        IsBatchFileName(cmd->argv[0])) {
+        (!shell->posix && IsBatchFileName(cmd->argv[0]))) {
         return ExecuteBuiltinWithRedirections(shell, cmd, hIn, hOut,
             &builtin_code);
     }
@@ -810,6 +850,10 @@ static int ExecuteSingleCommandCore(IShell* shell, CommandAST* cmd, HANDLE hIn, 
         g_foreground_process = NULL;
         if (exit_code != 130) {
             GetExitCodeProcess(pi.hProcess, &exit_code);
+            if (exit_code == 0xC000014B || exit_code == 109) {
+                exit_code = 141; /* SIGPIPE */
+                if (shell) Shell_FireTrap(shell, L"PIPE");
+            }
         }
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
@@ -835,7 +879,8 @@ static bool OpenRedirectTarget(IShell* shell, FdRedirectKind kind, const wchar_t
     DWORD access = kind == FD_REDIRECT_READ ? GENERIC_READ : GENERIC_WRITE;
     DWORD disposition = kind == FD_REDIRECT_READ ? OPEN_EXISTING :
         (kind == FD_REDIRECT_WRITE ? CREATE_ALWAYS : OPEN_ALWAYS);
-    HANDLE h = Ksh_CreateFile(target, access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    HANDLE h = Ksh_CreateFile(target, access, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
         disposition, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         fwprintf(stderr, L"ksh: cannot open %ls\n", path);
@@ -903,7 +948,7 @@ static bool ApplyFdRedirect(IShell* shell, int n, FdRedirectKind kind,
             return false;
         }
         if (!DuplicateHandle(GetCurrentProcess(), src, GetCurrentProcess(), &h,
-                0, FALSE, DUPLICATE_SAME_ACCESS)) {
+                0, TRUE, DUPLICATE_SAME_ACCESS)) {
             fwprintf(stderr, L"ksh: cannot duplicate descriptor %d\n", dupFrom);
             return false;
         }
@@ -1005,6 +1050,145 @@ int ExecuteSingleCommand(IShell* shell, CommandAST* cmd, HANDLE hIn, HANDLE hOut
     return code;
 }
 
+static bool SpawnPipelineStageProcess(IShell* shell, CommandAST* cmd,
+                                      HANDLE hIn, HANDLE hOut,
+                                      HANDLE hJob,
+                                      HANDLE* outProcess, DWORD* outPid) {
+    if (!cmd || cmd->argc == 0) return false;
+
+    HANDLE std_in = hIn ? hIn : GetStdHandle(STD_INPUT_HANDLE);
+    HANDLE std_out = hOut ? hOut : GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE std_err = GetStdHandle(STD_ERROR_HANDLE);
+    HANDLE file_in = NULL, file_out = NULL, file_err = NULL;
+
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    if (cmd->in_redirect) {
+        const wchar_t* inPath = cmd->in_redirect;
+        if (_wcsicmp(inPath, L"/dev/null") == 0 || _wcsicmp(inPath, L"nul") == 0) inPath = L"NUL";
+        file_in = Ksh_CreateFile(inPath, GENERIC_READ, FILE_SHARE_READ, &sa,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file_in == INVALID_HANDLE_VALUE) {
+            file_in = NULL;
+            fwprintf(stderr, L"ksh: cannot open %ls\n", cmd->in_redirect);
+            return false;
+        }
+        std_in = file_in;
+    }
+    if (cmd->out_to_err && cmd->out_to_err_before_err) std_out = std_err;
+    if (cmd->err_to_out && cmd->err_to_out_before_out) std_err = std_out;
+    if (cmd->out_redirect) {
+        if (NoclobberBlocks(shell, cmd->out_redirect, cmd->append_out)) {
+            if (file_in) CloseHandle(file_in);
+            return false;
+        }
+        const wchar_t* outPath = cmd->out_redirect;
+        if (_wcsicmp(outPath, L"/dev/null") == 0 || _wcsicmp(outPath, L"nul") == 0) outPath = L"NUL";
+        file_out = Ksh_CreateFile(outPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                  cmd->append_out ? OPEN_ALWAYS : CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file_out == INVALID_HANDLE_VALUE) {
+            file_out = NULL;
+            fwprintf(stderr, L"ksh: cannot redirect to %ls\n", cmd->out_redirect);
+            if (file_in) CloseHandle(file_in);
+            return false;
+        }
+        if (cmd->append_out) SetFilePointer(file_out, 0, NULL, FILE_END);
+        std_out = file_out;
+    }
+    if (cmd->err_redirect) {
+        if (NoclobberBlocks(shell, cmd->err_redirect, cmd->append_err)) {
+            if (file_in) CloseHandle(file_in);
+            if (file_out) CloseHandle(file_out);
+            return false;
+        }
+        const wchar_t* errPath = cmd->err_redirect;
+        if (_wcsicmp(errPath, L"/dev/null") == 0 || _wcsicmp(errPath, L"nul") == 0) errPath = L"NUL";
+        file_err = Ksh_CreateFile(errPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                                  cmd->append_err ? OPEN_ALWAYS : CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file_err == INVALID_HANDLE_VALUE) {
+            file_err = NULL;
+            fwprintf(stderr, L"ksh: cannot redirect stderr to %ls\n", cmd->err_redirect);
+            if (file_in) CloseHandle(file_in);
+            if (file_out) CloseHandle(file_out);
+            return false;
+        }
+        if (cmd->append_err) SetFilePointer(file_err, 0, NULL, FILE_END);
+        std_err = file_err;
+    }
+    if (cmd->err_to_out && !cmd->err_to_out_before_out) std_err = std_out;
+    if (cmd->out_to_err && !cmd->out_to_err_before_err) std_out = std_err;
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags |= STARTF_USESTDHANDLES;
+    si.hStdInput = std_in;
+    si.hStdOutput = std_out;
+    si.hStdError = std_err;
+    ZeroMemory(&pi, sizeof(pi));
+
+    wchar_t* cmdline = NULL;
+    bool isExternal = !IsBuiltinCommand(cmd) && !Shell_HasFunction(shell, cmd->argv[0]) && (shell->posix || !IsBatchFileName(cmd->argv[0]));
+
+    if (isExternal) {
+        cmdline = BuildWin32CommandLine(cmd->argv, cmd->argc);
+    } else {
+        wchar_t selfExe[MAX_PATH * 2];
+        DWORD exeLen = GetModuleFileNameW(NULL, selfExe, (DWORD)_countof(selfExe));
+        if (exeLen > 0 && exeLen < _countof(selfExe)) {
+            wchar_t* innerCmd = BuildWin32CommandLine(cmd->argv, cmd->argc);
+            if (innerCmd) {
+                wchar_t* childArgv[20];
+                int cargc = 0;
+                childArgv[cargc++] = selfExe;
+                if (shell) {
+                    if (shell->posix) { childArgv[cargc++] = L"-o"; childArgv[cargc++] = L"posix"; }
+                    if (shell->pipefail) { childArgv[cargc++] = L"-o"; childArgv[cargc++] = L"pipefail"; }
+                    if (shell->errexit) childArgv[cargc++] = L"-e";
+                    if (shell->noclobber) childArgv[cargc++] = L"-C";
+                    if (shell->noglob) childArgv[cargc++] = L"-f";
+                    if (shell->xtrace) childArgv[cargc++] = L"-x";
+                    if (shell->verbose) childArgv[cargc++] = L"-v";
+                    if (shell->allexport) childArgv[cargc++] = L"-a";
+                }
+                childArgv[cargc++] = L"-c";
+                childArgv[cargc++] = innerCmd;
+                cmdline = BuildWin32CommandLine(childArgv, cargc);
+                free(innerCmd);
+            }
+        }
+    }
+
+    if (!cmdline) {
+        if (file_in) CloseHandle(file_in);
+        if (file_out) CloseHandle(file_out);
+        if (file_err) CloseHandle(file_err);
+        return false;
+    }
+
+    DWORD creationFlags = (shell && shell->monitor) ? CREATE_NEW_PROCESS_GROUP : 0;
+    if (hIn) SetHandleInformation(hIn, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    if (hOut) SetHandleInformation(hOut, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    BOOL procCreated = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, creationFlags, NULL, NULL, &si, &pi);
+    if (hIn) SetHandleInformation(hIn, HANDLE_FLAG_INHERIT, 0);
+    if (hOut) SetHandleInformation(hOut, HANDLE_FLAG_INHERIT, 0);
+    free(cmdline);
+    if (file_in) CloseHandle(file_in);
+    if (file_out) CloseHandle(file_out);
+    if (file_err) CloseHandle(file_err);
+
+    if (procCreated) {
+        CloseHandle(pi.hThread);
+        if (hJob) AssignProcessToJobObject(hJob, pi.hProcess);
+        *outProcess = pi.hProcess;
+        if (outPid) *outPid = pi.dwProcessId;
+        return true;
+    }
+    return false;
+}
+
 static int Executor_Execute(IExecutor* self, CommandAST* ast) {
     if (!ast) return 0;
     if (self->shell && self->shell->noexec && !self->shell->interactive) return 0;
@@ -1013,40 +1197,122 @@ static int Executor_Execute(IExecutor* self, CommandAST* ast) {
         return ExecuteSingleCommand(self->shell, ast, NULL, NULL);
     }
 
-    /* Pipeline Execution */
-    CommandAST* curr = ast;
-    HANDLE hPrevRead = NULL;
+    /* Concurrent Multi-Stage Pipeline Execution */
+    int stageCount = 0;
+    for (CommandAST* c = ast; c; c = c->next_in_pipeline) stageCount++;
+    if (stageCount <= 1) {
+        return ExecuteSingleCommand(self->shell, ast, NULL, NULL);
+    }
+    if (stageCount > 64) stageCount = 64;
+
+    HANDLE hPipes[64][2];
+    for (int i = 0; i < stageCount - 1; i++) {
+        SECURITY_ATTRIBUTES sa;
+        sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+        sa.bInheritHandle = FALSE;
+        sa.lpSecurityDescriptor = NULL;
+        if (!CreatePipe(&hPipes[i][0], &hPipes[i][1], &sa, 1048576)) {
+            wprintf(L"ksh: fatal pipe creation error\n");
+            for (int k = 0; k < i; k++) {
+                CloseHandle(hPipes[k][0]);
+                CloseHandle(hPipes[k][1]);
+            }
+            return 1;
+        }
+    }
+
+    HANDLE hJob = CreateJobObjectW(NULL, NULL);
+    if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        ZeroMemory(&jeli, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
+
+    HANDLE hChildProcs[64];
+    int childCount = 0;
+    CommandAST* stages[64];
+    {
+        CommandAST* c = ast;
+        for (int i = 0; i < stageCount; i++) {
+            stages[i] = c;
+            c = c->next_in_pipeline;
+        }
+    }
+
+    CommandAST* lastCmd = stages[stageCount - 1];
+    bool lastIsBuiltin = IsBuiltinCommand(lastCmd) || Shell_HasFunction(self->shell, lastCmd->argv[0]);
+    int lastStageIdx = lastIsBuiltin ? (stageCount - 1) : stageCount;
+
+    for (int i = 0; i < lastStageIdx; i++) {
+        HANDLE hIn = (i == 0) ? NULL : hPipes[i - 1][0];
+        HANDLE hOut = (i < stageCount - 1) ? hPipes[i][1] : NULL;
+
+        HANDLE hProc = NULL;
+        DWORD dwPid = 0;
+        if (SpawnPipelineStageProcess(self->shell, stages[i], hIn, hOut, hJob, &hProc, &dwPid)) {
+            hChildProcs[childCount++] = hProc;
+        }
+        if (i < stageCount - 1 && hPipes[i][1]) {
+            CloseHandle(hPipes[i][1]);
+            hPipes[i][1] = NULL;
+        }
+        if (i > 0 && i - 1 != stageCount - 2) {
+            if (hPipes[i - 1][0]) {
+                CloseHandle(hPipes[i - 1][0]);
+                hPipes[i - 1][0] = NULL;
+            }
+        }
+    }
+
     int last_exit_code = 0;
     int rightmost_failed = 0;
 
-    while (curr) {
-        HANDLE hPipeRead = NULL;
-        HANDLE hPipeWrite = NULL;
-
-        if (curr->next_in_pipeline) {
-            SECURITY_ATTRIBUTES sa;
-            sa.nLength = sizeof(SECURITY_ATTRIBUTES);
-            sa.bInheritHandle = TRUE;
-            sa.lpSecurityDescriptor = NULL;
-
-            if (!CreatePipe(&hPipeRead, &hPipeWrite, &sa, 1048576)) {
-                wprintf(L"ksh: fatal pipe creation error\n");
-                if (hPrevRead) CloseHandle(hPrevRead);
-                return 1;
-            }
-            SetHandleInformation(hPipeRead, HANDLE_FLAG_INHERIT, 0);
+    if (lastIsBuiltin) {
+        if (stageCount - 2 >= 0 && hPipes[stageCount - 2][1]) {
+            CloseHandle(hPipes[stageCount - 2][1]);
+            hPipes[stageCount - 2][1] = NULL;
         }
-
-        last_exit_code = ExecuteSingleCommand(self->shell, curr,
-                                              hPrevRead,
-                                              curr->next_in_pipeline ? hPipeWrite : NULL);
+        HANDLE hInLast = (stageCount >= 2) ? hPipes[stageCount - 2][0] : NULL;
+        last_exit_code = ExecuteSingleCommand(self->shell, lastCmd, hInLast, NULL);
         if (last_exit_code != 0) rightmost_failed = last_exit_code;
+        if (hInLast) {
+            CloseHandle(hInLast);
+            hPipes[stageCount - 2][0] = NULL;
+        }
+    }
 
-        if (hPrevRead) CloseHandle(hPrevRead);
-        if (hPipeWrite) CloseHandle(hPipeWrite);
+    for (int i = 0; i < stageCount - 1; i++) {
+        if (hPipes[i][0]) { CloseHandle(hPipes[i][0]); hPipes[i][0] = NULL; }
+        if (hPipes[i][1]) { CloseHandle(hPipes[i][1]); hPipes[i][1] = NULL; }
+    }
 
-        hPrevRead = hPipeRead;
-        curr = curr->next_in_pipeline;
+    if (childCount > 0) {
+        while (childCount > 0) {
+            DWORD w = WaitForMultipleObjects(childCount, hChildProcs, TRUE, 50);
+            if (w != WAIT_TIMEOUT) break;
+            if (g_interrupted) {
+                if (hJob) TerminateJobObject(hJob, 130);
+                for (int k = 0; k < childCount; k++) TerminateProcess(hChildProcs[k], 130);
+                rightmost_failed = 130;
+                last_exit_code = 130;
+                break;
+            }
+        }
+        for (int i = 0; i < childCount; i++) {
+            DWORD ec = 0;
+            GetExitCodeProcess(hChildProcs[i], &ec);
+            if (ec == 0xC000014B || ec == 109) ec = 141; /* SIGPIPE */
+            if (!lastIsBuiltin && i == childCount - 1) {
+                last_exit_code = (int)ec;
+            }
+            if ((int)ec != 0) rightmost_failed = (int)ec;
+            CloseHandle(hChildProcs[i]);
+        }
+    }
+
+    if (hJob) {
+        CloseHandle(hJob);
     }
 
     if (self->shell && self->shell->pipefail && rightmost_failed != 0) {

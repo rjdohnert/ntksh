@@ -64,7 +64,7 @@ enum { AWKL_VAR, AWKL_ELEM, AWKL_FIELD };
 enum { AWKX_NORMAL, AWKX_BREAK, AWKX_CONTINUE, AWKX_NEXT, AWKX_NEXTFILE, AWKX_EXIT, AWKX_RETURN };
 enum { AWKI_BEGIN, AWKI_END, AWKI_MAIN };
 enum { AWKP_RAW, AWKP_NODE };
-enum { AWK_ST_OUTFILE, AWK_ST_OUTPIPE, AWK_ST_INFILE, AWK_ST_INPIPE };
+enum { AWK_ST_OUTFILE, AWK_ST_APPFILE, AWK_ST_OUTPIPE, AWK_ST_INFILE, AWK_ST_INPIPE };
 
 enum {
     AWKV_NR, AWKV_NF, AWKV_FNR, AWKV_FS, AWKV_OFS, AWKV_ORS, AWKV_RS, SUBSEP_IDX,
@@ -210,8 +210,10 @@ typedef struct AwkCtx {
     size_t citems;
 
     AwkVar* globals;
+    int capglobals;
     AwkVar* frame;
     int depth;
+    bool exiting;
     AwkValue retval;
     wchar_t* rec;
     size_t reclen;
@@ -814,7 +816,17 @@ static int AwkFindOrAddGlobal(AwkCtx* c, const wchar_t* name) {
         c->cgnames = nc;
     }
     c->gnames[c->ngnames] = AwkPoolDupN(c, name, wcslen(name));
-    return AWKV_COUNT + (c->ngnames++);
+    int idx = AWKV_COUNT + (c->ngnames++);
+    if (idx >= c->capglobals) {
+        int ncap = c->capglobals ? c->capglobals * 2 : AWKV_COUNT + 64;
+        while (ncap <= idx) ncap *= 2;
+        AwkVar* ng = (AwkVar*)realloc(c->globals, (size_t)ncap * sizeof(AwkVar));
+        if (!ng) AwkFatal(c, L"out of memory");
+        memset(ng + c->capglobals, 0, (size_t)(ncap - c->capglobals) * sizeof(AwkVar));
+        c->globals = ng;
+        c->capglobals = ncap;
+    }
+    return idx;
 }
 
 static int AwkFindParam(AwkCtx* c, const wchar_t* name) {
@@ -1325,7 +1337,9 @@ static AwkNode* AwkParseExpr(AwkCtx* c, int min_prec) {
             int op = c->cur.type;
             if (op == AWKT_GT && c->no_gt) break;
 
-            AwkLexNext(c, (op == AWKT_TILDE || op == AWKT_NOMATCH || op == AWKT_SLASH));
+            AwkLexNext(c, (op == AWKT_TILDE || op == AWKT_NOMATCH || op == AWKT_SLASH ||
+                           op == AWKT_AND || op == AWKT_OR || op == AWKT_QUESTION ||
+                           op == AWKT_COLON || (op >= AWKT_ASSIGN && op <= AWKT_POW_ASSIGN)));
 
             if (op == AWKT_QUESTION) {
                 AwkNode* cond = left;
@@ -1671,6 +1685,10 @@ static void AwkParseProgram(AwkCtx* c) {
     while (c->cur.type != AWKT_EOF) {
         AwkSkipNewlines(c);
         if (c->cur.type == AWKT_EOF) break;
+        if (c->cur.type == AWKT_SLASH && c->pos > 0) {
+            c->pos--;
+            AwkLexNext(c, true);
+        }
 
         if (c->cur.type == AWKT_SEMI) {
             AwkLexNext(c, true);
@@ -1976,6 +1994,7 @@ static FILE* AwkGetOutStream(AwkCtx* c, const wchar_t* name, int kind) {
     }
     FILE* fp = NULL;
     if (kind == AWK_ST_OUTFILE) fp = _wfsopen(name, L"w", _SH_DENYNO);
+    else if (kind == AWK_ST_APPFILE) fp = _wfsopen(name, L"a", _SH_DENYNO);
     else if (kind == AWK_ST_OUTPIPE) fp = _wpopen(name, L"w");
     if (!fp) AwkFatal(c, L"cannot open output stream '%ls'", name);
 
@@ -2033,7 +2052,8 @@ static AwkValue AwkCallFunc(AwkCtx* c, int fidx, AwkNode* args_node) {
     c->frame = new_frame;
     c->depth++;
 
-    AwkExecStmt(c, fn->body);
+    int st_rc = AwkExecStmt(c, fn->body);
+    if (st_rc == AWKX_EXIT) c->exiting = true;
 
     AwkValue ret = c->retval;
     memset(&c->retval, 0, sizeof(AwkValue));
@@ -2072,6 +2092,7 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
         return AwkNumV(len);
     }
     case AWKB_SUBSTR: {
+        if (nargs < 2) AwkFatal(c, L"substr requires at least 2 arguments");
         AwkValue sv = AwkEval(c, args_node->list[0]);
         wchar_t* s = AwkToStr(c, &sv);
         size_t slen = wcslen(s);
@@ -2098,6 +2119,7 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
         return AwkStrOwnV(res);
     }
     case AWKB_INDEX: {
+        if (nargs < 2) AwkFatal(c, L"index requires 2 arguments");
         AwkValue s1v = AwkEval(c, args_node->list[0]);
         wchar_t* s1 = AwkToStr(c, &s1v);
         AwkValue s2v = AwkEval(c, args_node->list[1]);
@@ -2109,6 +2131,7 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
         return AwkNumV(idx);
     }
     case AWKB_SPLIT: {
+        if (nargs < 2) AwkFatal(c, L"split requires at least 2 arguments");
         AwkValue sv = AwkEval(c, args_node->list[0]);
         wchar_t* str = AwkToStr(c, &sv);
         size_t slen = wcslen(str);
@@ -2120,9 +2143,13 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
 
         wchar_t* fs_str = NULL;
         if (nargs >= 3) {
-            AwkValue fsv = AwkEval(c, args_node->list[2]);
-            fs_str = AwkToStr(c, &fsv);
-            AwkValFree(&fsv);
+            if (args_node->list[2]->op == AWKN_REGEX) {
+                fs_str = AwkDupN(c, args_node->list[2]->str, wcslen(args_node->list[2]->str));
+            } else {
+                AwkValue fsv = AwkEval(c, args_node->list[2]);
+                fs_str = AwkToStr(c, &fsv);
+                AwkValFree(&fsv);
+            }
         } else {
             fs_str = AwkToStr(c, &c->globals[AWKV_FS].v);
         }
@@ -2173,9 +2200,16 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
     }
     case AWKB_SUB:
     case AWKB_GSUB: {
+        if (nargs < 2) AwkFatal(c, L"%ls requires at least 2 arguments", bi == AWKB_GSUB ? L"gsub" : L"sub");
         bool global = (bi == AWKB_GSUB);
-        AwkValue rv = AwkEval(c, args_node->list[0]);
-        wchar_t* pat = AwkToStr(c, &rv);
+        AwkValue rv = {0};
+        wchar_t* pat = NULL;
+        if (args_node->list[0]->op == AWKN_REGEX) {
+            pat = AwkDupN(c, args_node->list[0]->str, wcslen(args_node->list[0]->str));
+        } else {
+            rv = AwkEval(c, args_node->list[0]);
+            pat = AwkToStr(c, &rv);
+        }
         RegexProg* prog = AwkGetRegex(c, pat);
         AwkValue repv = AwkEval(c, args_node->list[1]);
         wchar_t* repl = AwkToStr(c, &repv);
@@ -2230,11 +2264,18 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
         return AwkNumV((double)subs);
     }
     case AWKB_MATCH: {
+        if (nargs < 2) AwkFatal(c, L"match requires 2 arguments");
         AwkValue sv = AwkEval(c, args_node->list[0]);
         wchar_t* s = AwkToStr(c, &sv);
         size_t slen = wcslen(s);
-        AwkValue pv = AwkEval(c, args_node->list[1]);
-        wchar_t* p = AwkToStr(c, &pv);
+        AwkValue pv = {0};
+        wchar_t* p = NULL;
+        if (args_node->list[1]->op == AWKN_REGEX) {
+            p = AwkDupN(c, args_node->list[1]->str, wcslen(args_node->list[1]->str));
+        } else {
+            pv = AwkEval(c, args_node->list[1]);
+            p = AwkToStr(c, &pv);
+        }
         RegexProg* prog = AwkGetRegex(c, p);
         RegexMatch m;
         bool found = RegexSearch(prog, s, slen, 0, 0, &m);
@@ -2263,32 +2304,39 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
         return AwkStrOwnV(formatted);
     }
     case AWKB_SIN: {
+        if (nargs < 1) AwkFatal(c, L"sin requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         double r = sin(AwkNumOf(c, &v)); AwkValFree(&v); return AwkNumV(r);
     }
     case AWKB_COS: {
+        if (nargs < 1) AwkFatal(c, L"cos requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         double r = cos(AwkNumOf(c, &v)); AwkValFree(&v); return AwkNumV(r);
     }
     case AWKB_ATAN2: {
+        if (nargs < 2) AwkFatal(c, L"atan2 requires 2 arguments");
         AwkValue y = AwkEval(c, args_node->list[0]);
         AwkValue x = AwkEval(c, args_node->list[1]);
         double r = atan2(AwkNumOf(c, &y), AwkNumOf(c, &x));
         AwkValFree(&y); AwkValFree(&x); return AwkNumV(r);
     }
     case AWKB_EXP: {
+        if (nargs < 1) AwkFatal(c, L"exp requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         double r = exp(AwkNumOf(c, &v)); AwkValFree(&v); return AwkNumV(r);
     }
     case AWKB_LOG: {
+        if (nargs < 1) AwkFatal(c, L"log requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         double r = log(AwkNumOf(c, &v)); AwkValFree(&v); return AwkNumV(r);
     }
     case AWKB_SQRT: {
+        if (nargs < 1) AwkFatal(c, L"sqrt requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         double r = sqrt(AwkNumOf(c, &v)); AwkValFree(&v); return AwkNumV(r);
     }
     case AWKB_INT: {
+        if (nargs < 1) AwkFatal(c, L"int requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         double num = AwkNumOf(c, &v);
         double r = (num >= 0) ? floor(num) : ceil(num);
@@ -2311,6 +2359,7 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
         return AwkNumV((double)prev);
     }
     case AWKB_TOLOWER: {
+        if (nargs < 1) AwkFatal(c, L"tolower requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         wchar_t* s = AwkToStr(c, &v);
         for (size_t i = 0; s[i]; i++) s[i] = (wchar_t)towlower(s[i]);
@@ -2318,6 +2367,7 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
         return AwkStrOwnV(s);
     }
     case AWKB_TOUPPER: {
+        if (nargs < 1) AwkFatal(c, L"toupper requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         wchar_t* s = AwkToStr(c, &v);
         for (size_t i = 0; s[i]; i++) s[i] = (wchar_t)towupper(s[i]);
@@ -2340,6 +2390,7 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
     }
     case AWKB_SYSTEM: {
         if (c->safe_mode) AwkFatal(c, L"safe mode prevents system()");
+        if (nargs < 1) AwkFatal(c, L"system requires 1 argument");
         AwkValue v = AwkEval(c, args_node->list[0]);
         wchar_t* cmd = AwkToStr(c, &v);
         int res = _wsystem(cmd);
@@ -2357,13 +2408,85 @@ static AwkValue AwkCallBuiltin(AwkCtx* c, int bi, AwkNode* args_node) {
     return AwkUninitV(c);
 }
 
+static bool AwkReadRecord(AwkCtx* c, FILE* fp, const wchar_t* rs, bool is_para);
+
 static AwkValue AwkEval(AwkCtx* c, AwkNode* n) {
     if (!n) return AwkUninitV(c);
 
     switch (n->op) {
     case AWKN_NUM: return AwkNumV(n->num);
     case AWKN_STR: return AwkStrOwnV(AwkDupN(c, n->str, wcslen(n->str)));
-    case AWKN_REGEX: return AwkStrOwnV(AwkDupN(c, n->str, wcslen(n->str)));
+    case AWKN_REGEX: {
+        AwkEnsureRecord(c);
+        const wchar_t* text = c->rec ? c->rec : L"";
+        RegexProg* prog = AwkGetRegex(c, n->str);
+        RegexMatch m;
+        bool match = RegexSearch(prog, text, c->reclen, 0, 0, &m);
+        return AwkNumV(match ? 1.0 : 0.0);
+    }
+    case AWKN_GETLINE: {
+        FILE* gfp = stdin;
+        if (n->sub == AWKG_FILE || n->sub == AWKG_CMD) {
+            AwkValue sv = AwkEval(c, n->b);
+            wchar_t* sname = AwkToStr(c, &sv);
+            AwkValFree(&sv);
+            int kind = (n->sub == AWKG_FILE) ? AWK_ST_INFILE : AWK_ST_INPIPE;
+            if (c->safe_mode && kind == AWK_ST_INPIPE) {
+                free(sname);
+                AwkFatal(c, L"safe mode prevents pipes");
+            }
+            gfp = NULL;
+            for (AwkStream* s = c->streams; s; s = s->next) {
+                if (s->kind == kind && wcscmp(s->name, sname) == 0) { gfp = s->fp; break; }
+            }
+            if (!gfp) {
+                gfp = (kind == AWK_ST_INFILE) ? _wfsopen(sname, L"r", _SH_DENYNO) : _wpopen(sname, L"r");
+                if (!gfp) {
+                    free(sname);
+                    return AwkNumV(-1.0);
+                }
+                AwkStream* st = (AwkStream*)AwkAllocRaw(c, sizeof(AwkStream));
+                st->name = AwkDupN(c, sname, wcslen(sname));
+                st->kind = kind;
+                st->fp = gfp;
+                st->next = c->streams;
+                c->streams = st;
+            }
+            free(sname);
+        }
+        wchar_t* saved_rec = NULL;
+        size_t saved_reclen = 0;
+        bool saved_rec_valid = c->rec_valid;
+        bool saved_split_valid = c->split_valid;
+        if (n->a) {
+            saved_rec = c->rec;
+            saved_reclen = c->reclen;
+            c->rec = NULL;
+            c->reclen = 0;
+        }
+        wchar_t* rs_str = AwkToStr(c, &c->globals[AWKV_RS].v);
+        bool is_para = (rs_str[0] == L'\0');
+        bool ok = AwkReadRecord(c, gfp, rs_str, is_para);
+        free(rs_str);
+        if (n->a) {
+            wchar_t* new_rec = c->rec;
+            c->rec = saved_rec;
+            c->reclen = saved_reclen;
+            c->rec_valid = saved_rec_valid;
+            c->split_valid = saved_split_valid;
+            if (ok) {
+                AwkRef ref;
+                AwkEvalLValue(c, n->a, &ref);
+                AwkRefSet(c, &ref, AwkStrnumOwnV(c, new_rec ? new_rec : AwkDupN(c, L"", 0)));
+            } else {
+                free(new_rec);
+            }
+        } else if (ok && n->sub == AWKG_PLAIN) {
+            c->globals[AWKV_NR].v.num += 1.0;
+            c->globals[AWKV_FNR].v.num += 1.0;
+        }
+        return AwkNumV(ok ? 1.0 : 0.0);
+    }
     case AWKN_VAR: {
         AwkVar* v = AwkGetVar(c, n->idx, n->local);
         if (v->arr) AwkFatal(c, L"attempt to use array '%ls' as scalar", n->str);
@@ -2486,8 +2609,14 @@ static AwkValue AwkEval(AwkCtx* c, AwkNode* n) {
     case AWKN_MATCH: {
         AwkValue lv = AwkEval(c, n->a);
         wchar_t* text = AwkToStr(c, &lv);
-        AwkValue rv = AwkEval(c, n->b);
-        wchar_t* pat = AwkToStr(c, &rv);
+        AwkValue rv = {0};
+        wchar_t* pat = NULL;
+        if (n->b && n->b->op == AWKN_REGEX) {
+            pat = AwkDupN(c, n->b->str, wcslen(n->b->str));
+        } else {
+            rv = AwkEval(c, n->b);
+            pat = AwkToStr(c, &rv);
+        }
         RegexProg* prog = AwkGetRegex(c, pat);
         RegexMatch m;
         bool match = RegexSearch(prog, text, wcslen(text), 0, 0, &m);
@@ -2572,6 +2701,7 @@ static AwkValue AwkEval(AwkCtx* c, AwkNode* n) {
 
 static int AwkExecStmt(AwkCtx* c, AwkNode* n) {
     if (!n) return AWKX_NORMAL;
+    if (c->exiting) return AWKX_EXIT;
 
     switch (n->op) {
     case AWKN_NOP: return AWKX_NORMAL;
@@ -2711,7 +2841,8 @@ static int AwkExecStmt(AwkCtx* c, AwkNode* n) {
         if (n->idx != AWKR_NONE) {
             AwkValue dv = AwkEval(c, n->a);
             wchar_t* dest = AwkToStr(c, &dv);
-            int kind = (n->idx == AWKR_FILE || n->idx == AWKR_APPEND) ? AWK_ST_OUTFILE : AWK_ST_OUTPIPE;
+            int kind = (n->idx == AWKR_FILE) ? AWK_ST_OUTFILE :
+                       (n->idx == AWKR_APPEND) ? AWK_ST_APPFILE : AWK_ST_OUTPIPE;
             fp = AwkGetOutStream(c, dest, kind);
             free(dest); AwkValFree(&dv);
         }
@@ -2745,7 +2876,8 @@ static int AwkExecStmt(AwkCtx* c, AwkNode* n) {
         if (n->idx != AWKR_NONE) {
             AwkValue dv = AwkEval(c, n->a);
             wchar_t* dest = AwkToStr(c, &dv);
-            int kind = (n->idx == AWKR_FILE || n->idx == AWKR_APPEND) ? AWK_ST_OUTFILE : AWK_ST_OUTPIPE;
+            int kind = (n->idx == AWKR_FILE) ? AWK_ST_OUTFILE :
+                       (n->idx == AWKR_APPEND) ? AWK_ST_APPFILE : AWK_ST_OUTPIPE;
             fp = AwkGetOutStream(c, dest, kind);
             free(dest); AwkValFree(&dv);
         }
@@ -2981,7 +3113,8 @@ bool Builtin_Awk(CommandAST* cmd, int* code) {
     ctx.pool = (AwkPoolEnt*)calloc(ctx.cappool, sizeof(AwkPoolEnt));
 
     /* Initialize special variables in globals */
-    ctx.globals = (AwkVar*)calloc(AWKV_COUNT + 64, sizeof(AwkVar));
+    ctx.capglobals = AWKV_COUNT + 64;
+    ctx.globals = (AwkVar*)calloc((size_t)ctx.capglobals, sizeof(AwkVar));
     if (!ctx.pool || !ctx.globals) {
         free(ctx.pool);
         free(ctx.globals);
@@ -3157,8 +3290,22 @@ bool Builtin_Awk(CommandAST* cmd, int* code) {
     for (int i = 0; i < ctx.nrx; i++) RegexFree(ctx.rx[i].prog);
     for (int i = 0; i < ctx.nfuncs; i++) free(ctx.funcs[i].params);
     free(ctx.funcs);
+    for (int i = 0; i < ctx.capglobals; i++) {
+        AwkValFree(&ctx.globals[i].v);
+        if (ctx.globals[i].arr) AwkArrayDestroy(ctx.globals[i].arr);
+    }
     free(ctx.globals);
-    for (size_t i = 0; i < ctx.npool; i++) free(ctx.pool[i].p);
+    free(ctx.gnames);
+    free(ctx.items);
+    for (size_t i = 0; i < ctx.nf; i++) AwkValFree(&ctx.fields[i]);
+    free(ctx.fields);
+    free(ctx.rec);
+    for (size_t i = 0; i < ctx.npool; i++) {
+        if (ctx.pool[i].kind == AWKP_NODE && ctx.pool[i].p) {
+            free(((AwkNode*)ctx.pool[i].p)->list);
+        }
+        free(ctx.pool[i].p);
+    }
     free(ctx.pool);
     AwkBufFree(&prog_buf);
     return true;

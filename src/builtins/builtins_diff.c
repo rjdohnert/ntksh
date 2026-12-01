@@ -300,9 +300,19 @@ static DiffEdit* DiffBuildEdits(wchar_t* const* lines1, size_t count1,
     return edits;
 }
 
+static const wchar_t* DiffFindCFunction(const DiffEdit* edits, size_t hstart) {
+    for (size_t k = hstart; k-- > 0; ) {
+        const wchar_t* line = (edits[k].type == DIFF_OP_INSERT) ? edits[k].text2 : edits[k].text1;
+        if (line && (iswalpha(line[0]) || line[0] == L'_')) {
+            return line;
+        }
+    }
+    return NULL;
+}
+
 /* Outputs standard BSD Unified Diff with proper hunk calculation */
 static void DiffPrintUnified(const wchar_t* file1, const wchar_t* file2,
-                             const DiffEdit* edits, size_t nedits, int ctx, bool tab) {
+                             const DiffEdit* edits, size_t nedits, int ctx, bool tab, bool show_c_func) {
     const wchar_t* pfx = tab ? L"\t" : L"";
     wprintf(L"--- %ls\n+++ %ls\n", file1, file2);
 
@@ -348,7 +358,9 @@ static void DiffPrintUnified(const wchar_t* file1, const wchar_t* file2,
         if (l1_start == 0) l1_start = (hstart > 0) ? edits[hstart - 1].line1 : 1;
         if (l2_start == 0) l2_start = (hstart > 0) ? edits[hstart - 1].line2 : 1;
 
-        wprintf(L"@@ -%zu,%zu +%zu,%zu @@\n", l1_start, l1_count, l2_start, l2_count);
+        const wchar_t* cfunc = show_c_func ? DiffFindCFunction(edits, hstart) : NULL;
+        if (cfunc) wprintf(L"@@ -%zu,%zu +%zu,%zu @@ %ls\n", l1_start, l1_count, l2_start, l2_count, cfunc);
+        else wprintf(L"@@ -%zu,%zu +%zu,%zu @@\n", l1_start, l1_count, l2_start, l2_count);
         for (size_t k = hstart; k < hend; k++) {
             if (edits[k].type == DIFF_OP_EQUAL) {
                 wprintf(L" %ls%ls\n", pfx, edits[k].text1);
@@ -478,6 +490,82 @@ static void DiffPrintNormal(const DiffEdit* edits, size_t nedits, bool tab) {
     }
 }
 
+/* Outputs Forward Ed script (-f) */
+static void DiffPrintForwardEd(const DiffEdit* edits, size_t nedits) {
+    if (nedits == 0) return;
+    size_t i = 0;
+    while (i < nedits) {
+        while (i < nedits && edits[i].type == DIFF_OP_EQUAL) i++;
+        if (i >= nedits) break;
+
+        size_t blk_start = i;
+        size_t d_start = 0, d_end = 0, a_start = 0;
+        while (i < nedits && edits[i].type != DIFF_OP_EQUAL) {
+            if (edits[i].type == DIFF_OP_DELETE) {
+                if (d_start == 0) d_start = edits[i].line1;
+                d_end = edits[i].line1;
+            } else {
+                if (a_start == 0) a_start = edits[i].line2;
+            }
+            i++;
+        }
+        size_t blk_end = i;
+
+        if (d_start > 0 && a_start == 0) {
+            if (d_start == d_end) wprintf(L"d%zu\n", d_start);
+            else wprintf(L"d%zu %zu\n", d_start, d_end);
+        } else if (d_start == 0 && a_start > 0) {
+            size_t s1 = (blk_start > 0) ? edits[blk_start - 1].line1 : 0;
+            wprintf(L"a%zu\n", s1);
+            for (size_t k = blk_start; k < blk_end; k++) {
+                if (edits[k].type == DIFF_OP_INSERT) wprintf(L"%ls\n", edits[k].text2);
+            }
+            wprintf(L".\n");
+        } else {
+            if (d_start == d_end) wprintf(L"c%zu\n", d_start);
+            else wprintf(L"c%zu %zu\n", d_start, d_end);
+            for (size_t k = blk_start; k < blk_end; k++) {
+                if (edits[k].type == DIFF_OP_INSERT) wprintf(L"%ls\n", edits[k].text2);
+            }
+            wprintf(L".\n");
+        }
+    }
+}
+
+/* Outputs RCS format (-n) */
+static void DiffPrintRcs(const DiffEdit* edits, size_t nedits) {
+    if (nedits == 0) return;
+    size_t i = 0;
+    while (i < nedits) {
+        while (i < nedits && edits[i].type == DIFF_OP_EQUAL) i++;
+        if (i >= nedits) break;
+
+        size_t blk_start = i;
+        size_t d_start = 0, d_count = 0, a_count = 0;
+        while (i < nedits && edits[i].type != DIFF_OP_EQUAL) {
+            if (edits[i].type == DIFF_OP_DELETE) {
+                if (d_start == 0) d_start = edits[i].line1;
+                d_count++;
+            } else {
+                a_count++;
+            }
+            i++;
+        }
+        size_t blk_end = i;
+
+        if (d_count > 0) {
+            wprintf(L"d%zu %zu\n", d_start, d_count);
+        }
+        if (a_count > 0) {
+            size_t anchor = (d_count > 0) ? (d_start + d_count - 1) : ((blk_start > 0) ? edits[blk_start - 1].line1 : 0);
+            wprintf(L"a%zu %zu\n", anchor, a_count);
+            for (size_t k = blk_start; k < blk_end; k++) {
+                if (edits[k].type == DIFF_OP_INSERT) wprintf(L"%ls\n", edits[k].text2);
+            }
+        }
+    }
+}
+
 /* Outputs Ed script (-e) */
 static void DiffPrintEd(const DiffEdit* edits, size_t nedits) {
     if (nedits == 0) return;
@@ -548,12 +636,15 @@ static int DiffTwoFiles(const wchar_t* file1, const wchar_t* file2, const DiffOp
     FILE* fp2 = is_stdin2 ? stdin : _wfsopen(file2, L"rt, ccs=UTF-8", _SH_DENYNO);
     if (!fp2 && !is_stdin2) fp2 = _wfsopen(file2, L"r", _SH_DENYNO);
 
-    if (!fp1 || !fp2) {
-        if (!fp1 && !opts->new_file) fwprintf(stderr, L"diff: %ls: No such file or directory\n", file1);
-        if (!fp2 && !opts->new_file) fwprintf(stderr, L"diff: %ls: No such file or directory\n", file2);
+    if ((!fp1 || !fp2) && !opts->new_file) {
+        if (!fp1) fwprintf(stderr, L"diff: %ls: No such file or directory\n", file1);
+        if (!fp2) fwprintf(stderr, L"diff: %ls: No such file or directory\n", file2);
         if (fp1 && fp1 != stdin) fclose(fp1);
         if (fp2 && fp2 != stdin) fclose(fp2);
         return 2;
+    }
+    if (!fp1 && !fp2) {
+        return 0;
     }
 
     size_t count1 = 0, count2 = 0;
@@ -593,13 +684,19 @@ static int DiffTwoFiles(const wchar_t* file1, const wchar_t* file2, const DiffOp
 
     switch (opts->format) {
     case DIFF_FMT_UNIFIED:
-        DiffPrintUnified(file1, file2, edits, nedits, opts->context_lines, opts->initial_tab);
+        DiffPrintUnified(file1, file2, edits, nedits, opts->context_lines, opts->initial_tab, opts->show_c_function);
         break;
     case DIFF_FMT_CONTEXT:
         DiffPrintContext(file1, file2, edits, nedits, opts->context_lines, opts->initial_tab);
         break;
     case DIFF_FMT_ED:
         DiffPrintEd(edits, nedits);
+        break;
+    case DIFF_FMT_FORWARD_ED:
+        DiffPrintForwardEd(edits, nedits);
+        break;
+    case DIFF_FMT_RCS:
+        DiffPrintRcs(edits, nedits);
         break;
     case DIFF_FMT_SIDE_BY_SIDE: {
         int tw = 80;
@@ -774,10 +871,16 @@ bool Builtin_Diff(CommandAST* cmd, int* code) {
             else if (wcscmp(arg, L"--new-file") == 0) opts.new_file = true;
             else if (wcsncmp(arg, L"--unified", 9) == 0) {
                 opts.format = DIFF_FMT_UNIFIED;
-                if (arg[9] == L'=') opts.context_lines = _wtoi(arg + 10);
+                if (arg[9] == L'=') {
+                    opts.context_lines = _wtoi(arg + 10);
+                    if (opts.context_lines < 0) opts.context_lines = 0;
+                }
             } else if (wcsncmp(arg, L"--context", 9) == 0) {
                 opts.format = DIFF_FMT_CONTEXT;
-                if (arg[9] == L'=') opts.context_lines = _wtoi(arg + 10);
+                if (arg[9] == L'=') {
+                    opts.context_lines = _wtoi(arg + 10);
+                    if (opts.context_lines < 0) opts.context_lines = 0;
+                }
             }
             continue;
         }
@@ -791,9 +894,11 @@ bool Builtin_Diff(CommandAST* cmd, int* code) {
                 opts.format = DIFF_FMT_UNIFIED;
                 if (arg[j + 1] != L'\0') {
                     opts.context_lines = _wtoi(arg + j + 1);
+                    if (opts.context_lines < 0) opts.context_lines = 0;
                     break;
                 } else if (i + 1 < cmd->argc && iswdigit(cmd->argv[i + 1][0])) {
                     opts.context_lines = _wtoi(cmd->argv[++i]);
+                    if (opts.context_lines < 0) opts.context_lines = 0;
                     break;
                 }
             } else if (c == L'c') {
@@ -802,9 +907,11 @@ bool Builtin_Diff(CommandAST* cmd, int* code) {
                 opts.format = DIFF_FMT_CONTEXT;
                 if (arg[j + 1] != L'\0') {
                     opts.context_lines = _wtoi(arg + j + 1);
+                    if (opts.context_lines < 0) opts.context_lines = 0;
                     break;
                 } else if (i + 1 < cmd->argc && iswdigit(cmd->argv[i + 1][0])) {
                     opts.context_lines = _wtoi(cmd->argv[++i]);
+                    if (opts.context_lines < 0) opts.context_lines = 0;
                     break;
                 }
             } else if (c == L'q') {

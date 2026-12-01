@@ -731,6 +731,7 @@ bool Builtin_What(CommandAST* cmd, int* code) {
 
 typedef enum {
     OD_OCTAL_2BYTE,
+    OD_OCTAL_1BYTE,
     OD_HEX_2BYTE,
     OD_HEX_1BYTE,
     OD_DEC_2BYTE,
@@ -761,7 +762,7 @@ bool Builtin_Od(CommandAST* cmd, int* code) {
 
     for (int i = 1; i < cmd->argc; i++) {
         if (wcscmp(cmd->argv[i], L"-b") == 0) {
-            fmt = OD_OCTAL_2BYTE;
+            fmt = OD_OCTAL_1BYTE;
         } else if (wcscmp(cmd->argv[i], L"-c") == 0) {
             fmt = OD_CHAR;
         } else if (wcscmp(cmd->argv[i], L"-d") == 0) {
@@ -782,6 +783,7 @@ bool Builtin_Od(CommandAST* cmd, int* code) {
     }
 
     FILE* fp = stdin;
+    int prevStdinMode = -1;
     if (fileIndex > 0) {
         _wfopen_s(&fp, cmd->argv[fileIndex], L"rb");
         if (!fp) {
@@ -789,6 +791,8 @@ bool Builtin_Od(CommandAST* cmd, int* code) {
             *code = 1;
             return true;
         }
+    } else {
+        prevStdinMode = _setmode(_fileno(stdin), _O_BINARY);
     }
 
     if (skipBytes > 0) {
@@ -846,6 +850,10 @@ bool Builtin_Od(CommandAST* cmd, int* code) {
                     wprintf(L"  %5u", buf[i]);
                 }
             }
+        } else if (fmt == OD_OCTAL_1BYTE) {
+            for (size_t i = 0; i < n; i++) {
+                wprintf(L" %03o", buf[i]);
+            }
         } else {
             for (size_t i = 0; i < n; i += 2) {
                 if (i + 1 < n) {
@@ -869,6 +877,7 @@ bool Builtin_Od(CommandAST* cmd, int* code) {
     }
 
     if (fp != stdin) fclose(fp);
+    else if (prevStdinMode >= 0) _setmode(_fileno(stdin), prevStdinMode);
     *code = 0;
     return true;
 }
@@ -1000,6 +1009,11 @@ bool Builtin_Leave(CommandAST* cmd, int* code) {
             int val = _wtoi(arg);
             int h = val / 100;
             int m = val % 100;
+            if (val < 0 || h < 0 || h > 23 || m < 0 || m > 59) {
+                fwprintf(stderr, L"leave: invalid time '%ls' (expected hhmm)\n", arg);
+                *code = 1;
+                return true;
+            }
             struct tm tgtTm = nowTm;
             tgtTm.tm_hour = h;
             tgtTm.tm_min = m;

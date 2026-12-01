@@ -92,12 +92,18 @@ bool Builtin_Assoc(CommandAST* cmd, int* code) {
     wcsncpy_s(ext, _countof(ext), arg, extLen);
     const wchar_t* ftype = eq + 1;
     if (!*ftype) {
-        if (RegDeleteKeyW(HKEY_CLASSES_ROOT, ext) != ERROR_SUCCESS) {
+        if (!*ext) {
+            fwprintf(stderr, L"assoc: invalid empty extension\n");
+            *code = 1;
+            return true;
+        }
+        LSTATUS delRes = RegDeleteKeyW(HKEY_CLASSES_ROOT, ext);
+        if (delRes != ERROR_SUCCESS) {
             wchar_t userSub[512];
             swprintf_s(userSub, _countof(userSub), L"Software\\Classes\\%ls", ext);
-            RegDeleteKeyW(HKEY_CURRENT_USER, userSub);
+            delRes = RegDeleteKeyW(HKEY_CURRENT_USER, userSub);
         }
-        *code = 0;
+        *code = (delRes == ERROR_SUCCESS) ? 0 : 1;
         return true;
     }
     HKEY hSubKey = NULL;
@@ -550,8 +556,10 @@ bool Builtin_Date_POSIX(CommandAST* cmd, int* code) {
 bool Builtin_Date(CommandAST* cmd, int* code) {
     for (int i = 1; i < cmd->argc; i++) {
         if (cmd->argv[i][0] == L'+' || wcscmp(cmd->argv[i], L"-u") == 0 ||
-            wcscmp(cmd->argv[i], L"--utc") == 0 || wcscmp(cmd->argv[i], L"-r") == 0 ||
-            wcscmp(cmd->argv[i], L"-R") == 0 || wcsncmp(cmd->argv[i], L"-I", 2) == 0 ||
+            wcscmp(cmd->argv[i], L"--utc") == 0 || wcscmp(cmd->argv[i], L"--universal") == 0 ||
+            wcscmp(cmd->argv[i], L"-r") == 0 || wcscmp(cmd->argv[i], L"-R") == 0 ||
+            wcscmp(cmd->argv[i], L"--rfc-email") == 0 || wcscmp(cmd->argv[i], L"--rfc-2822") == 0 ||
+            wcsncmp(cmd->argv[i], L"-I", 2) == 0 || wcsncmp(cmd->argv[i], L"--iso-8601", 10) == 0 ||
             wcscmp(cmd->argv[i], L"-j") == 0 || wcscmp(cmd->argv[i], L"-f") == 0 ||
             DateLooksLikeStamp(cmd->argv[i])) {
             return Builtin_Date_POSIX(cmd, code);
@@ -577,6 +585,7 @@ bool Builtin_Date(CommandAST* cmd, int* code) {
             st.wMonth = (WORD)m;
             st.wDay = (WORD)d;
             st.wYear = (WORD)y;
+            DateEnableSetTimePrivilege();
             if (SetLocalTime(&st)) {
                 *code = 0;
                 return true;
@@ -870,8 +879,9 @@ static void WalkBsdFind(const wchar_t* current_path, int depth, const BsdFindCon
     if (bname2 && (!bname || bname2 > bname)) bname = bname2;
     bname = bname ? bname + 1 : current_path;
 
+    bool match = false;
     if (depth >= ctx->mindepth) {
-        bool match = true;
+        match = true;
         if (ctx->name_pattern && !WildcardMatch(ctx->name_pattern, bname, ctx->iname)) {
             match = false;
         }
@@ -914,11 +924,8 @@ static void WalkBsdFind(const wchar_t* current_path, int depth, const BsdFindCon
             }
         }
 
-        if (match) {
-            if (ctx->do_delete) {
-                if (is_dir) RemoveDirectoryW(current_path);
-                else DeleteFileW(current_path);
-            } else if (ctx->print0) {
+        if (match && !ctx->do_delete) {
+            if (ctx->print0) {
                 wprintf(L"%ls%lc", current_path, L'\0');
             } else {
                 wprintf(L"%ls\n", current_path);
@@ -940,6 +947,11 @@ static void WalkBsdFind(const wchar_t* current_path, int depth, const BsdFindCon
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
+    }
+
+    if (depth >= ctx->mindepth && match && ctx->do_delete) {
+        if (is_dir) RemoveDirectoryW(current_path);
+        else DeleteFileW(current_path);
     }
 }
 
@@ -1000,6 +1012,22 @@ bool Builtin_Find_BSD(CommandAST* cmd, int* code) {
             ctx.maxdepth = (int)wcstol(cmd->argv[++i], NULL, 10);
         } else if (wcscmp(arg, L"-mindepth") == 0 && i + 1 < cmd->argc) {
             ctx.mindepth = (int)wcstol(cmd->argv[++i], NULL, 10);
+        } else if (wcscmp(arg, L"-size") == 0 && i + 1 < cmd->argc) {
+            const wchar_t* sarg = cmd->argv[++i];
+            int cmp = 2;
+            if (*sarg == L'-') { cmp = -1; sarg++; }
+            else if (*sarg == L'+') { cmp = 1; sarg++; }
+            wchar_t* send = NULL;
+            int64_t val = _wcstoi64(sarg, &send, 10);
+            int64_t mult = 512;
+            if (send && *send) {
+                if (*send == L'c') mult = 1;
+                else if (*send == L'k' || *send == L'K') mult = 1024;
+                else if (*send == L'M') mult = 1024 * 1024;
+                else if (*send == L'G') mult = 1024LL * 1024LL * 1024LL;
+            }
+            ctx.size_cmp = cmp;
+            ctx.size_val = val * mult;
         } else if (wcscmp(arg, L"-empty") == 0) {
             ctx.empty_only = true;
         } else if (wcscmp(arg, L"-delete") == 0) {
@@ -1971,9 +1999,16 @@ bool Builtin_Dirs(IShell* shell, CommandAST* cmd, int* code) {
         else if (wcscmp(cmd->argv[i], L"-v") == 0) opt_v = true;
     }
     if (opt_c) {
+        typedef DWORD (WINAPI *PFN_WNetCancelConnection2W)(LPCWSTR, DWORD, BOOL);
+        HMODULE hMpr = GetModuleHandleW(L"mpr.dll");
+        PFN_WNetCancelConnection2W pCancel = hMpr ?
+            (PFN_WNetCancelConnection2W)GetProcAddress(hMpr, "WNetCancelConnection2W") : NULL;
         DirectoryStackEntry* cur = shell->directoryStack;
         while (cur) {
             DirectoryStackEntry* n = cur->next;
+            if (cur->mappedDrive[0] && pCancel) {
+                pCancel(cur->mappedDrive, 0, TRUE);
+            }
             free(cur->path);
             free(cur);
             cur = n;
@@ -2042,6 +2077,27 @@ bool Builtin_History(IShell* shell, CommandAST* cmd, int* code) {
     return Builtin_FC(shell, &fcCmd, code);
 }
 
+static void DisownReleaseJob(ShellJob* job) {
+    if (job->hWaitHandle) {
+        UnregisterWait(job->hWaitHandle);
+        job->hWaitHandle = NULL;
+    }
+    if (job->hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli = {0};
+        SetInformationJobObject(job->hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+        CloseHandle(job->hJob);
+        job->hJob = NULL;
+    }
+    if (job->hProcess) {
+        CloseHandle(job->hProcess);
+        job->hProcess = NULL;
+    }
+    job->running = false;
+    job->stopped = false;
+    job->pid = 0;
+    job->command[0] = L'\0';
+}
+
 bool Builtin_Disown(IShell* shell, CommandAST* cmd, int* code) {
     (void)shell;
     Shell_UpdateJobs();
@@ -2075,14 +2131,7 @@ bool Builtin_Disown(IShell* shell, CommandAST* cmd, int* code) {
                 if (opt_h) {
                     g_jobs[i].disowned = true;
                 } else {
-                    if (g_jobs[i].hProcess) {
-                        CloseHandle(g_jobs[i].hProcess);
-                        g_jobs[i].hProcess = NULL;
-                    }
-                    g_jobs[i].running = false;
-                    g_jobs[i].stopped = false;
-                    g_jobs[i].pid = 0;
-                    g_jobs[i].command[0] = L'\0';
+                    DisownReleaseJob(&g_jobs[i]);
                 }
             }
         } else {
@@ -2099,14 +2148,7 @@ bool Builtin_Disown(IShell* shell, CommandAST* cmd, int* code) {
             if (opt_h) {
                 job->disowned = true;
             } else {
-                if (job->hProcess) {
-                    CloseHandle(job->hProcess);
-                    job->hProcess = NULL;
-                }
-                job->running = false;
-                job->stopped = false;
-                job->pid = 0;
-                job->command[0] = L'\0';
+                DisownReleaseJob(job);
             }
         }
         return true;
@@ -2146,7 +2188,7 @@ bool Builtin_Integer(IShell* shell, CommandAST* cmd, int* code) {
     for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
         newArgv[i + 1] = cmd->argv[i];
     }
-    tsCmd.argc = cmd->argc + 1;
+    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
     for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
     return Builtin_Typeset(shell, &tsCmd, code);
 }
@@ -2159,7 +2201,7 @@ bool Builtin_Float(IShell* shell, CommandAST* cmd, int* code) {
     for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
         newArgv[i + 1] = cmd->argv[i];
     }
-    tsCmd.argc = cmd->argc + 1;
+    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
     for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
     return Builtin_Typeset(shell, &tsCmd, code);
 }
@@ -2172,7 +2214,7 @@ bool Builtin_Functions(IShell* shell, CommandAST* cmd, int* code) {
     for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
         newArgv[i + 1] = cmd->argv[i];
     }
-    tsCmd.argc = cmd->argc + 1;
+    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
     for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
     return Builtin_Typeset(shell, &tsCmd, code);
 }
@@ -2185,7 +2227,7 @@ bool Builtin_Autoload(IShell* shell, CommandAST* cmd, int* code) {
     for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
         newArgv[i + 1] = cmd->argv[i];
     }
-    tsCmd.argc = cmd->argc + 1;
+    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
     for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
     return Builtin_Typeset(shell, &tsCmd, code);
 }
@@ -2198,7 +2240,7 @@ bool Builtin_Nameref(IShell* shell, CommandAST* cmd, int* code) {
     for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
         newArgv[i + 1] = cmd->argv[i];
     }
-    tsCmd.argc = cmd->argc + 1;
+    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
     for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
     return Builtin_Typeset(shell, &tsCmd, code);
 }
@@ -2516,6 +2558,7 @@ bool Builtin_Env(IShell* shell, CommandAST* cmd, int* code) {
         if (ignore_env) {
             for (int i = 0; i < pair_count; i++) {
                 wprintf(L"%ls=%ls\n", pairs[i].name, pairs[i].val);
+                if (pairs[i].was_set) free(pairs[i].orig_val);
             }
         } else {
             for (int i = 0; i < pair_count; i++) {
@@ -2543,7 +2586,10 @@ bool Builtin_Env(IShell* shell, CommandAST* cmd, int* code) {
     for (int i = 0; i < pair_count; i++) {
         shell->env->Set(shell->env, pairs[i].name, pairs[i].val);
     }
+    wchar_t* orig_unsets[32] = {0};
     for (int i = 0; i < unset_count; i++) {
+        const wchar_t* cur = shell->env->Get(shell->env, unsets[i]);
+        if (cur) orig_unsets[i] = SafeStrDup(cur);
         shell->env->Unset(shell->env, unsets[i]);
     }
 
@@ -2559,6 +2605,13 @@ bool Builtin_Env(IShell* shell, CommandAST* cmd, int* code) {
         sub_code = ExecuteSingleCommand(shell, &subcmd, NULL, NULL);
     }
     *code = sub_code;
+
+    for (int i = 0; i < unset_count; i++) {
+        if (orig_unsets[i]) {
+            shell->env->Set(shell->env, unsets[i], orig_unsets[i]);
+            free(orig_unsets[i]);
+        }
+    }
 
     for (int i = 0; i < pair_count; i++) {
         if (pairs[i].was_set) {
@@ -3009,18 +3062,22 @@ bool Builtin_Tail(CommandAST* cmd, int* code) {
                 int ch;
                 while ((ch = fgetc(fp)) != EOF) fputc(ch, stdout);
             } else {
-                char* bbuf = (char*)malloc(bytes > 0 ? bytes : 1);
-                int bcount = 0;
-                int ch;
-                while ((ch = fgetc(fp)) != EOF) {
-                    if (bcount < bytes) bbuf[bcount++] = (char)ch;
-                    else {
-                        memmove(bbuf, bbuf + 1, bytes - 1);
-                        bbuf[bytes - 1] = (char)ch;
+                if (bytes > 0) {
+                    char* bbuf = (char*)malloc((size_t)bytes);
+                    if (bbuf) {
+                        __int64 bcount = 0;
+                        int ch;
+                        while ((ch = fgetc(fp)) != EOF) {
+                            if (bcount < bytes) bbuf[bcount++] = (char)ch;
+                            else {
+                                memmove(bbuf, bbuf + 1, (size_t)(bytes - 1));
+                                bbuf[bytes - 1] = (char)ch;
+                            }
+                        }
+                        for (__int64 b = 0; b < bcount; b++) fputc(bbuf[b], stdout);
+                        free(bbuf);
                     }
                 }
-                for (int b = 0; b < bcount; b++) fputc(bbuf[b], stdout);
-                free(bbuf);
             }
         } else {
             wchar_t** lines = (wchar_t**)calloc(count > 0 ? count : 1, sizeof(wchar_t*));
@@ -3752,10 +3809,53 @@ bool Builtin_Whoami(CommandAST* cmd, int* code) {
             }
         }
         if (show_groups) {
-            wprintf(L"\nGROUP INFORMATION\n-----------------\nGroup Name\n====================================================\nUsers\nEveryone\nAuthenticated Users\n");
+            wprintf(L"\nGROUP INFORMATION\n-----------------\nGroup Name                                           Type             SID\n==================================================== ================ ==========================================\n");
+            DWORD glen = 0;
+            GetTokenInformation(hToken, TokenGroups, NULL, 0, &glen);
+            if (glen > 0) {
+                TOKEN_GROUPS* pGroups = (TOKEN_GROUPS*)malloc(glen);
+                if (pGroups && GetTokenInformation(hToken, TokenGroups, pGroups, glen, &glen)) {
+                    for (DWORD g = 0; g < pGroups->GroupCount; g++) {
+                        wchar_t gname[256] = {0}, gdom[256] = {0};
+                        DWORD gnl = _countof(gname), gdl = _countof(gdom);
+                        SID_NAME_USE use = SidTypeUnknown;
+                        LPWSTR gsid = NULL;
+                        ConvertSidToStringSidW(pGroups->Groups[g].Sid, &gsid);
+                        if (LookupAccountSidW(NULL, pGroups->Groups[g].Sid, gname, &gnl, gdom, &gdl, &use)) {
+                            wchar_t full[512];
+                            if (gdom[0]) _snwprintf_s(full, _countof(full), _TRUNCATE, L"%ls\\%ls", gdom, gname);
+                            else wcsncpy_s(full, _countof(full), gname, _TRUNCATE);
+                            const wchar_t* typeStr = (use == SidTypeAlias) ? L"Alias" :
+                                (use == SidTypeWellKnownGroup) ? L"Well-known group" : L"Group";
+                            wprintf(L"%-52ls %-16ls %ls\n", full, typeStr, gsid ? gsid : L"");
+                        }
+                        if (gsid) LocalFree(gsid);
+                    }
+                }
+                free(pGroups);
+            }
         }
         if (show_priv) {
-            wprintf(L"\nPRIVILEGES INFORMATION\n----------------------\nPrivilege Name                Description                          State\n============================= ==================================== ========\nSeChangeNotifyPrivilege       Bypass traverse checking             Enabled\n");
+            wprintf(L"\nPRIVILEGES INFORMATION\n----------------------\nPrivilege Name                Description                          State\n============================= ==================================== ========\n");
+            DWORD plen = 0;
+            GetTokenInformation(hToken, TokenPrivileges, NULL, 0, &plen);
+            if (plen > 0) {
+                TOKEN_PRIVILEGES* pPrivs = (TOKEN_PRIVILEGES*)malloc(plen);
+                if (pPrivs && GetTokenInformation(hToken, TokenPrivileges, pPrivs, plen, &plen)) {
+                    for (DWORD p = 0; p < pPrivs->PrivilegeCount; p++) {
+                        wchar_t pname[128] = {0}, pdesc[256] = {0};
+                        DWORD pnl = _countof(pname), pdl = _countof(pdesc), langId = 0;
+                        if (LookupPrivilegeNameW(NULL, &pPrivs->Privileges[p].Luid, pname, &pnl)) {
+                            if (!LookupPrivilegeDisplayNameW(NULL, pname, pdesc, &pdl, &langId)) {
+                                wcscpy_s(pdesc, _countof(pdesc), pname);
+                            }
+                            const wchar_t* state = (pPrivs->Privileges[p].Attributes & SE_PRIVILEGE_ENABLED) ? L"Enabled" : L"Disabled";
+                            wprintf(L"%-29ls %-36.36ls %ls\n", pname, pdesc, state);
+                        }
+                    }
+                }
+                free(pPrivs);
+            }
         }
         CloseHandle(hToken);
     }
@@ -3999,21 +4099,38 @@ bool Builtin_Attrib(CommandAST* cmd, int* code) {
         return true;
     }
 
+    wchar_t dir_prefix[KSH_PATH_MAX] = L"";
+    if (path_arg) {
+        const wchar_t* sep = wcsrchr(path_arg, L'\\');
+        const wchar_t* fsep = wcsrchr(path_arg, L'/');
+        if (fsep && (!sep || fsep > sep)) sep = fsep;
+        if (sep) {
+            size_t dlen = (size_t)(sep - path_arg + 1);
+            if (dlen < _countof(dir_prefix)) {
+                wcsncpy_s(dir_prefix, _countof(dir_prefix), path_arg, dlen);
+                dir_prefix[dlen] = L'\0';
+            }
+        }
+    }
+
     do {
         if (wcscmp(wfd.cFileName, L".") == 0 || wcscmp(wfd.cFileName, L"..") == 0) continue;
         if ((wfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !dirs) continue;
 
+        wchar_t target_path[KSH_PATH_MAX];
+        if (swprintf_s(target_path, _countof(target_path), L"%ls%ls", dir_prefix, wfd.cFileName) < 0) continue;
+
         if (set_attrs || clear_attrs) {
             DWORD new_attrs = (wfd.dwFileAttributes | set_attrs) & ~clear_attrs;
-            SetFileAttributesW(wfd.cFileName, new_attrs);
+            SetFileAttributesW(target_path, new_attrs);
         } else {
             wchar_t a_str[6] = L"     ";
             if (wfd.dwFileAttributes & FILE_ATTRIBUTE_ARCHIVE) a_str[0] = L'A';
             if (wfd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) a_str[1] = L'S';
             if (wfd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) a_str[2] = L'H';
             if (wfd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) a_str[3] = L'R';
-            wchar_t full_path[MAX_PATH];
-            GetFullPathNameW(wfd.cFileName, MAX_PATH, full_path, NULL);
+            wchar_t full_path[KSH_PATH_MAX];
+            GetFullPathNameW(target_path, _countof(full_path), full_path, NULL);
             wprintf(L"%ls  %ls\n", a_str, full_path);
         }
     } while (FindNextFileW(hFind, &wfd));

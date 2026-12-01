@@ -1019,8 +1019,8 @@ static wchar_t* SedReadLabel(SedParser* p, bool branch) {
     size_t start = p->pos;
     while (p->pos < p->n) {
         wchar_t ch = p->s[p->pos];
-        if (ch == L'\n' || ch == L';') break;
-        if (branch && (ch == L' ' || ch == L'\t' || ch == L'}')) break;
+        if (ch == L'\n' || ch == L';' || ch == L'}') break;
+        if (branch && (ch == L' ' || ch == L'\t')) break;
         p->pos++;
     }
     size_t len = p->pos - start;
@@ -1569,7 +1569,11 @@ static void SedInPlaceFile(SedState* st, const wchar_t* name) {
 
 static void SedRunFiles(SedState* st, const wchar_t* const* names, int count) {
     if (st->in_place || st->separate) {
-        for (int i = 0; i < count && !st->quit; i++) {
+        for (int i = 0; i < count; i++) {
+            st->quit = false;
+            for (size_t ci = 0; ci < st->ncmds; ci++) {
+                st->cmds[ci].in_range = false;
+            }
             if (st->in_place && wcscmp(names[i], L"-") != 0) {
                 SedInPlaceFile(st, names[i]);
             } else {

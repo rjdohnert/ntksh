@@ -10,13 +10,13 @@ ShellJob g_jobs[64];
 int g_job_count = 0;
 void History_SaveToFile(const wchar_t* line) {
     if (!line || !*line) return;
-    wchar_t home[MAX_PATH] = {0};
-    DWORD len = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
-    if (!len) len = GetEnvironmentVariableW(L"HOME", home, MAX_PATH);
-    if (!len || len >= MAX_PATH) return;
+    wchar_t home[KSH_PATH_MAX] = {0};
+    DWORD len = GetEnvironmentVariableW(L"USERPROFILE", home, _countof(home));
+    if (!len) len = GetEnvironmentVariableW(L"HOME", home, _countof(home));
+    if (!len || len >= _countof(home)) return;
 
-    wchar_t histPath[MAX_PATH];
-    swprintf_s(histPath, MAX_PATH, L"%ls\\.ksh_history", home);
+    wchar_t histPath[KSH_PATH_MAX];
+    if (swprintf_s(histPath, _countof(histPath), L"%ls\\.ksh_history", home) < 0) return;
 
     FILE* fp = NULL;
     if (_wfopen_s(&fp, histPath, L"a, ccs=UTF-8") == 0 && fp) {
@@ -30,13 +30,13 @@ void History_SaveToFile(const wchar_t* line) {
 }
 
 void History_LoadFromFile(void) {
-    wchar_t home[MAX_PATH] = {0};
-    DWORD len = GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH);
-    if (!len) len = GetEnvironmentVariableW(L"HOME", home, MAX_PATH);
-    if (!len || len >= MAX_PATH) return;
+    wchar_t home[KSH_PATH_MAX] = {0};
+    DWORD len = GetEnvironmentVariableW(L"USERPROFILE", home, _countof(home));
+    if (!len) len = GetEnvironmentVariableW(L"HOME", home, _countof(home));
+    if (!len || len >= _countof(home)) return;
 
-    wchar_t histPath[MAX_PATH];
-    swprintf_s(histPath, MAX_PATH, L"%ls\\.ksh_history", home);
+    wchar_t histPath[KSH_PATH_MAX];
+    if (swprintf_s(histPath, _countof(histPath), L"%ls\\.ksh_history", home) < 0) return;
 
     FILE* fp = NULL;
     if ((_wfopen_s(&fp, histPath, L"r, ccs=UTF-8") == 0 || _wfopen_s(&fp, histPath, L"r") == 0) && fp) {
@@ -80,22 +80,55 @@ void History_Cleanup(void) {
     g_history_count = 0;
 }
 
+static CRITICAL_SECTION g_jobs_lock;
+static INIT_ONCE g_jobs_lock_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK InitJobsLockOnce(PINIT_ONCE once, PVOID param, PVOID* ctx) {
+    (void)once; (void)param; (void)ctx;
+    InitializeCriticalSection(&g_jobs_lock);
+    return TRUE;
+}
+static void EnsureJobsLock(void) {
+    InitOnceExecuteOnce(&g_jobs_lock_once, InitJobsLockOnce, NULL, NULL);
+}
+static void Job_ReleaseHandles(ShellJob* j) {
+    if (j->hWaitHandle) {
+        UnregisterWait(j->hWaitHandle);
+        j->hWaitHandle = NULL;
+    }
+    if (j->hProcess) {
+        CloseHandle(j->hProcess);
+        j->hProcess = NULL;
+    }
+    if (j->hJob) {
+        CloseHandle(j->hJob);
+        j->hJob = NULL;
+    }
+}
+
 void Shell_UpdateJobsNotify(IShell* shell) {
+    EnsureJobsLock();
+    EnterCriticalSection(&g_jobs_lock);
+    bool fireChld = false;
     for (int i = 0; i < g_job_count; i++) {
         if (g_jobs[i].running && g_jobs[i].hProcess) {
             DWORD waitRes = WaitForSingleObject(g_jobs[i].hProcess, 0);
             if (waitRes == WAIT_OBJECT_0) {
                 DWORD ec = 0;
                 GetExitCodeProcess(g_jobs[i].hProcess, &ec);
+                if (ec == 0xC000014B || ec == 109) ec = 141; /* STATUS_PIPE_BROKEN / ERROR_BROKEN_PIPE -> SIGPIPE */
                 g_jobs[i].exit_code = (int)ec;
                 g_jobs[i].running = false;
-                CloseHandle(g_jobs[i].hProcess);
-                g_jobs[i].hProcess = NULL;
+                Job_ReleaseHandles(&g_jobs[i]);
                 if (shell && (shell->notify || shell->interactive)) {
                     wprintf(L"[%d]+ Done %ls\n", g_jobs[i].id, g_jobs[i].command);
                 }
+                if (shell) fireChld = true;
             }
         }
+    }
+    LeaveCriticalSection(&g_jobs_lock);
+    if (fireChld) {
+        Shell_FireTrap(shell, L"CHLD");
     }
 }
 
@@ -152,8 +185,19 @@ static void TerminateProcessTree(DWORD pid, UINT exitCode) {
 
 void Shell_TerminateActiveJobs(void) {
     for (int i = 0; i < g_job_count; i++) {
-        if ((g_jobs[i].running || g_jobs[i].stopped) && !g_jobs[i].disowned && g_jobs[i].pid != 0) {
-            TerminateProcessTree(g_jobs[i].pid, 1);
+        if ((g_jobs[i].running || g_jobs[i].stopped) && !g_jobs[i].disowned) {
+            if (g_jobs[i].hWaitHandle) {
+                UnregisterWait(g_jobs[i].hWaitHandle);
+                g_jobs[i].hWaitHandle = NULL;
+            }
+            if (g_jobs[i].hJob) {
+                TerminateJobObject(g_jobs[i].hJob, 1);
+                CloseHandle(g_jobs[i].hJob);
+                g_jobs[i].hJob = NULL;
+            }
+            if (g_jobs[i].pid != 0) {
+                TerminateProcessTree(g_jobs[i].pid, 1);
+            }
         }
     }
 }
@@ -216,8 +260,40 @@ DWORD Shell_LastBackgroundPid(void) {
     return g_last_background_pid;
 }
 
+enum { SIGBIT_INT = 1, SIGBIT_QUIT = 2, SIGBIT_HUP = 4, SIGBIT_CHLD = 8 };
+static volatile LONG g_trapped_signals = 0;
+static volatile LONG g_pending_signals = 0;
+
+static void CALLBACK JobWaitCallback(PVOID lpParameter, BOOLEAN TimerOrWaitFired) {
+    (void)TimerOrWaitFired;
+    int slot = (int)(intptr_t)lpParameter;
+    EnsureJobsLock();
+    EnterCriticalSection(&g_jobs_lock);
+    if (slot >= 0 && slot < g_job_count && g_jobs[slot].running && g_jobs[slot].hProcess) {
+        DWORD ec = 0;
+        GetExitCodeProcess(g_jobs[slot].hProcess, &ec);
+        if (ec == 0xC000014B || ec == 109) ec = 141; /* SIGPIPE */
+        g_jobs[slot].exit_code = (int)ec;
+        g_jobs[slot].running = false;
+        if (g_jobs[slot].hWaitHandle) {
+            UnregisterWait(g_jobs[slot].hWaitHandle);
+            g_jobs[slot].hWaitHandle = NULL;
+        }
+        CloseHandle(g_jobs[slot].hProcess);
+        g_jobs[slot].hProcess = NULL;
+        if (g_jobs[slot].hJob) {
+            CloseHandle(g_jobs[slot].hJob);
+            g_jobs[slot].hJob = NULL;
+        }
+        InterlockedOr(&g_pending_signals, SIGBIT_CHLD);
+    }
+    LeaveCriticalSection(&g_jobs_lock);
+}
+
 int Shell_AddJob(DWORD pid, HANDLE hProcess, const wchar_t* command) {
     Shell_UpdateJobs();
+    EnsureJobsLock();
+    EnterCriticalSection(&g_jobs_lock);
     g_last_background_pid = pid;
     int slot = -1;
     for (int i = 0; i < g_job_count; i++) {
@@ -230,19 +306,38 @@ int Shell_AddJob(DWORD pid, HANDLE hProcess, const wchar_t* command) {
         if (g_job_count < 64) slot = g_job_count++;
         else {
             slot = 0;
-            if (g_jobs[0].hProcess) {
-                CloseHandle(g_jobs[0].hProcess);
-                g_jobs[0].hProcess = NULL;
-            }
+            Job_ReleaseHandles(&g_jobs[0]);
         }
     }
     g_jobs[slot].id = slot + 1;
     g_jobs[slot].pid = pid;
     g_jobs[slot].hProcess = hProcess;
+    g_jobs[slot].hJob = NULL;
+    g_jobs[slot].hWaitHandle = NULL;
+    g_jobs[slot].stopped = false;
+    g_jobs[slot].disowned = false;
+
+    HANDLE hJob = CreateJobObjectW(NULL, NULL);
+    if (hJob) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+        ZeroMemory(&jeli, sizeof(jeli));
+        jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+        AssignProcessToJobObject(hJob, hProcess);
+        g_jobs[slot].hJob = hJob;
+    }
+
     wcsncpy_s(g_jobs[slot].command, _countof(g_jobs[slot].command), command ? command : L"", _TRUNCATE);
     g_jobs[slot].running = true;
     g_jobs[slot].exit_code = 0;
-    return g_jobs[slot].id;
+
+    if (hProcess) {
+        RegisterWaitForSingleObject(&g_jobs[slot].hWaitHandle, hProcess, JobWaitCallback,
+                                    (PVOID)(intptr_t)slot, INFINITE, WT_EXECUTEONLYONCE);
+    }
+    int jobId = g_jobs[slot].id;
+    LeaveCriticalSection(&g_jobs_lock);
+    return jobId;
 }
 
 bool Builtin_Jobs(IShell* shell, CommandAST* cmd, int* code) {
@@ -314,8 +409,7 @@ bool Builtin_Fg(IShell* shell, CommandAST* cmd, int* code) {
         GetExitCodeProcess(job->hProcess, &ec);
         job->exit_code = (int)ec;
         job->running = false;
-        CloseHandle(job->hProcess);
-        job->hProcess = NULL;
+        Job_ReleaseHandles(job);
     }
     *code = job->exit_code;
     return true;
@@ -352,8 +446,7 @@ bool Builtin_Wait(IShell* shell, CommandAST* cmd, int* code) {
                 GetExitCodeProcess(g_jobs[slot].hProcess, &ec);
                 g_jobs[slot].exit_code = (int)ec;
                 g_jobs[slot].running = false;
-                CloseHandle(g_jobs[slot].hProcess);
-                g_jobs[slot].hProcess = NULL;
+                Job_ReleaseHandles(&g_jobs[slot]);
                 if (opt_p_var && shell) {
                     wchar_t pidBuf[32];
                     swprintf_s(pidBuf, _countof(pidBuf), L"%lu", g_jobs[slot].pid);
@@ -376,8 +469,7 @@ bool Builtin_Wait(IShell* shell, CommandAST* cmd, int* code) {
                 g_jobs[i].exit_code = (int)ec;
                 g_jobs[i].running = false;
                 lastCode = (int)ec;
-                CloseHandle(g_jobs[i].hProcess);
-                g_jobs[i].hProcess = NULL;
+                Job_ReleaseHandles(&g_jobs[i]);
             }
         }
         *code = lastCode;
@@ -400,8 +492,7 @@ bool Builtin_Wait(IShell* shell, CommandAST* cmd, int* code) {
             j->exit_code = (int)ec;
             j->running = false;
             lastCode = (int)ec;
-            CloseHandle(j->hProcess);
-            j->hProcess = NULL;
+            Job_ReleaseHandles(j);
         } else if (j) {
             lastCode = j->exit_code;
         } else {
@@ -592,7 +683,7 @@ bool Builtin_Kill(CommandAST* cmd, int* code) {
             job->running = false;
             job->stopped = false;
             job->exit_code = 128 + sig;
-            if (job->hProcess) { CloseHandle(job->hProcess); job->hProcess = NULL; }
+            Job_ReleaseHandles(job);
         }
     }
     *code = overall;
@@ -674,9 +765,6 @@ bool Builtin_Hash(CommandAST* cmd, int* code) {
 ShellTrap* g_traps = NULL;
 
 /* Console handler threads only set bits; trap actions run on the shell thread. */
-enum { SIGBIT_INT = 1, SIGBIT_QUIT = 2, SIGBIT_HUP = 4 };
-static volatile LONG g_trapped_signals = 0;
-static volatile LONG g_pending_signals = 0;
 
 static LONG TrapBitForName(const wchar_t* name) {
     if (wcscmp(name, L"INT") == 0) return SIGBIT_INT;
@@ -740,6 +828,7 @@ void Shell_DispatchPendingSignals(IShell* shell) {
     if (pending & SIGBIT_INT) Shell_FireTrap(shell, L"INT");
     if (pending & SIGBIT_QUIT) Shell_FireTrap(shell, L"QUIT");
     if (pending & SIGBIT_HUP) Shell_FireTrap(shell, L"HUP");
+    if (pending & SIGBIT_CHLD) Shell_FireTrap(shell, L"CHLD");
 }
 
 void Shell_FireTrap(IShell* shell, const wchar_t* sig) {
@@ -773,14 +862,31 @@ static void Trap_PrintQuoted(const wchar_t* s) {
 bool Builtin_Trap(IShell* shell, CommandAST* cmd, int* code) {
     (void)shell;
     int first = 1;
-    if (cmd->argc > 1 && wcscmp(cmd->argv[1], L"--") == 0) first = 2;
-    if (first >= cmd->argc || (cmd->argc == 2 && wcscmp(cmd->argv[1], L"-p") == 0)) {
+    bool printMode = false;
+    while (first < cmd->argc) {
+        if (wcscmp(cmd->argv[first], L"-p") == 0) {
+            printMode = true;
+            first++;
+        } else if (wcscmp(cmd->argv[first], L"--") == 0) {
+            first++;
+            break;
+        } else {
+            break;
+        }
+    }
+    if (first >= cmd->argc || printMode) {
         for (ShellTrap* t = g_traps; t; t = t->next) {
-            if (t->action) {
-                fputws(L"trap -- '", stdout);
-                Trap_PrintQuoted(t->action);
-                wprintf(L"' %ls\n", t->sig);
+            if (!t->action) continue;
+            if (printMode && first < cmd->argc) {
+                bool match = false;
+                for (int k = first; k < cmd->argc; k++) {
+                    if (_wcsicmp(t->sig, cmd->argv[k]) == 0) { match = true; break; }
+                }
+                if (!match) continue;
             }
+            fputws(L"trap -- '", stdout);
+            Trap_PrintQuoted(t->action);
+            wprintf(L"' %ls\n", t->sig);
         }
         *code = 0;
         return true;

@@ -40,7 +40,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "psapi.lib")
 
-#define NTKSH_VERSION L"version      ntksh (PC/OpenSystems LLC) 93u+m/4.0.16 2026-07-01"
+#define NTKSH_VERSION L"version      ntksh (PC/OpenSystems LLC) 93u+m/4.0.20 2026-11-28"
 #define MAX_LINE_LEN 4096
 #define MAX_ARGS 256
 #define KSH_PATH_MAX 4096
@@ -95,6 +95,23 @@ wchar_t* KshArena_StrDup(KshArena* arena, const wchar_t* src);
 wchar_t* KshArena_StrNDup(KshArena* arena, const wchar_t* src, size_t len);
 void KshArena_Reset(KshArena* arena);
 void KshArena_Destroy(KshArena* arena);
+
+/* ========================================================================= */
+/* KshStream: Fast Sfio-Style Stream Buffer Engine                          */
+/* ========================================================================= */
+typedef struct KshStreamBuffer {
+    char* buffer;
+    size_t capacity;
+    size_t size;
+    size_t pos;
+    bool is_memory;
+    HANDLE hFile;
+} KshStreamBuffer;
+
+KshStreamBuffer* KshStream_OpenMemory(size_t initial_cap);
+size_t KshStream_Write(KshStreamBuffer* stream, const void* data, size_t bytes);
+size_t KshStream_Read(KshStreamBuffer* stream, void* out_data, size_t bytes);
+void KshStream_Close(KshStreamBuffer* stream);
 
 /* ========================================================================= */
 /* Long Path (Extended NT Path > MAX_PATH) Support                           */

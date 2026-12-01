@@ -1167,6 +1167,7 @@ if errorlevel 1 (
 | `daemon` | Run command detached from terminal with supervision (`-f`, `-r`, `-p`, `-P`, `-o`, `-m`, `-u`) | `daemon -r -p srv.pid -o srv.log ./server` |
 | `lam` | Laminate lines of files side-by-side (`-t`, `-s`, `-p min[.max]`) | `lam -s " | " -p 20 file1.txt file2.txt` |
 | `vmstat` | Display virtual memory, paging, and CPU statistics (`-s`, `-w`, `interval [count]`) | `vmstat -s` |
+| `top` | Real-time interactive process, CPU, and memory monitor (`-b`, `-c`, `-d`, `-E`, `-H`, `-i`, `-n`, `-o`, `-p`, `-S`, `-u`, `-1`, `-w`) | `top -o %MEM -E m` |
 | `pbcopy` | Read stdin and copy data to Windows clipboard (`-pboard`) | `cat file.txt \| pbcopy` |
 | `pbpaste` | Output Windows clipboard contents to stdout (`-pboard`, `-Prefer`) | `pbpaste > clip.txt` |
 | `fstat` | Display open files, handles, and process locks (`-v`, `-p pid`, `-u user`) | `fstat app.dll` |
@@ -1193,6 +1194,18 @@ if errorlevel 1 (
 | `sum` | Checksum and count file blocks using BSD 13-bit / SysV 32-bit (`-r`, `-s`) | `sum -r archive.tar` |
 | `leave` | Set a departure reminder alarm countdown or clock time | `leave +30` |
 | `caesar` | Decrypt or encrypt Caesar/ROT-N ciphers with frequency analysis (`rot13`) | `echo "uryyb" \| caesar` |
+| `fuser` | Identify and terminate processes holding open file locks (`-k`, `-u`, `-s`, `-f`, `-m`) | `fuser -u build/app.dll` |
+| `logger` | Write system event log entries to Event Viewer or remote Syslog (`-i`, `-s`, `-p`, `-t`, `-h`, `-P`) | `logger -p user.err -t "Deploy" "Build failed"` |
+| `envsubst` | Substitute environment variables into config templates (`$VAR`, `${VAR}`) | `envsubst '$PORT' < in.yaml > out.yaml` |
+| `tput` | Control cursor positioning, colors, text styles, and terminal geometry (`clear`, `cup`, `bold`, `setaf`, `lines`, `cols`) | `tput bold; tput setaf 2` |
+| `mkfifo` | Create Win32 Named Pipes (`\\.\pipe\ntksh_*`) for inter-process communication (`-m`) | `mkfifo my_pipe` |
+| `drill` / `dig` | Advanced DNS query engine for `A`, `AAAA`, `MX`, `TXT`, `SRV`, `NS`, `PTR` records (`-t`, `-x`, `-q`) | `drill -t MX google.com` |
+| `sponge` | Soak up standard input and write/replace target file atomically (`-a`) | `sort data.txt \| uniq \| sponge data.txt` |
+| `pedump` / `readpe` | Inspect Windows PE/COFF headers, sections, imports, and exports (`-h`, `-s`, `-i`, `-e`, `-a`) | `pedump -h bin/ksh.exe` |
+| `arping` | Discover and ping hosts via raw ARP requests bypassing Windows Firewall (`-c`, `-w`, `-s`) | `arping -c 3 192.168.1.1` |
+| `cu` / `tip` | Hardware serial console and microcontroller terminal interface (`-l`, `-s`, `-e`, `-o`, `-c`) | `cu -l COM3 -s 115200` |
+| `units` | High-precision unit and dimensional converter for storage, rates, time, and length (`-q`, `-v`) | `units "16 GB" "MB"` |
+| `primes` | Fast 64-bit prime number sequence generator | `primes 100 200` |
 
 #### BSD Network and Device Utilities
 
@@ -1220,6 +1233,7 @@ look -f "kernel" words.txt  # fast binary search for words starting with "kernel
 daemon -r -p app.pid ./app  # spawn supervised background daemon
 lam -s " | " -p 15 a.txt b.txt # laminate corresponding lines of two files
 vmstat -s                   # system memory and paging summary
+top -b -n 1 -o %CPU         # single non-interactive snapshot sorted by CPU
 echo "hello" | pbcopy       # copy text to Windows clipboard
 pbpaste                     # paste text from Windows clipboard
 fstat C:\deploy\app.dll     # identify process holding lock on file

@@ -494,7 +494,7 @@ bool Builtin_Sort(CommandAST* cmd, int* code) {
     }
 
     for (size_t i = 0; i < count; i++) {
-        if (unique && i > 0 && CompareLines(&lines[i - 1], &lines[i], &ctx) == 0) {
+        if (unique && i > 0 && CompareLines(&ctx, &lines[i - 1], &lines[i]) == 0) {
             continue;
         }
         fwprintf(out_fp, L"%ls\n", lines[i]);
@@ -1706,10 +1706,11 @@ bool Builtin_Join(CommandAST* cmd, int* code) {
 }
 
 static FILE* SplitOpenPart(const wchar_t* prefix, int part_idx, int suffix_len, bool numeric) {
-    wchar_t out_path[MAX_PATH];
+    wchar_t out_path[KSH_PATH_MAX];
+    if (suffix_len > 15) suffix_len = 15;
     if (numeric) {
         wchar_t fmt[32]; swprintf_s(fmt, _countof(fmt), L"%%ls%%0%dd", suffix_len);
-        swprintf_s(out_path, _countof(out_path), fmt, prefix, part_idx);
+        if (swprintf_s(out_path, _countof(out_path), fmt, prefix, part_idx) < 0) return NULL;
     } else {
         wchar_t sfx[16] = {0};
         int val = part_idx;
@@ -1717,7 +1718,7 @@ static FILE* SplitOpenPart(const wchar_t* prefix, int part_idx, int suffix_len, 
             sfx[s] = (wchar_t)(L'a' + (val % 26));
             val /= 26;
         }
-        swprintf_s(out_path, _countof(out_path), L"%ls%ls", prefix, sfx);
+        if (swprintf_s(out_path, _countof(out_path), L"%ls%ls", prefix, sfx) < 0) return NULL;
     }
     return _wfsopen(out_path, L"wb", _SH_DENYNO);
 }
@@ -1779,6 +1780,7 @@ bool Builtin_Split(CommandAST* cmd, int* code) {
             } else {
                 suffix_len = (int)wcstol(val, NULL, 10);
                 if (suffix_len <= 0) suffix_len = 2;
+                if (suffix_len > 15) suffix_len = 15;
             }
         } else if (!filename) filename = a;
         else prefix = a;
@@ -1801,7 +1803,15 @@ bool Builtin_Split(CommandAST* cmd, int* code) {
         while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
             size_t written = 0;
             while (written < n) {
-                if (!out) out = SplitOpenPart(prefix, part++, suffix_len, numeric);
+                if (!out) {
+                    out = SplitOpenPart(prefix, part++, suffix_len, numeric);
+                    if (!out) {
+                        fwprintf(stderr, L"split: cannot open output part\n");
+                        if (in != stdin) fclose(in);
+                        *code = 1;
+                        return true;
+                    }
+                }
                 unsigned __int64 can_write = bytes_per - cur_bytes;
                 size_t chunk = (size_t)((n - written < can_write) ? (n - written) : can_write);
                 fwrite(buf + written, 1, chunk, out);
@@ -1819,7 +1829,15 @@ bool Builtin_Split(CommandAST* cmd, int* code) {
         int ch;
         unsigned __int64 cur_lines = 0;
         while ((ch = fgetc(in)) != EOF) {
-            if (!out) out = SplitOpenPart(prefix, part++, suffix_len, numeric);
+            if (!out) {
+                out = SplitOpenPart(prefix, part++, suffix_len, numeric);
+                if (!out) {
+                    fwprintf(stderr, L"split: cannot open output part\n");
+                    if (in != stdin) fclose(in);
+                    *code = 1;
+                    return true;
+                }
+            }
             fputc(ch, out);
             if (ch == '\n') {
                 cur_lines++;

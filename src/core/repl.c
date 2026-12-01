@@ -28,7 +28,7 @@ static const wchar_t* const g_interactiveBuiltins[] = {
     L"shred", L"shuf", L"shutdown", L"sleep", L"sockstat", L"sort", L"source", L"split", L"srm", L"start",
     L"stat", L"strings", L"stty", L"subst", L"sum", L"suspend", L"sync", L"sysctl", L"systeminfo", L"tac",
     L"tail", L"tar", L"taskkill", L"tasklist", L"tee", L"test", L"time", L"timeout",
-    L"times", L"title", L"touch", L"tr", L"traceroute", L"tracert", L"trap", L"tree", L"true", L"truncate", L"tsort",
+    L"times", L"title", L"top", L"touch", L"tr", L"traceroute", L"tracert", L"trap", L"tree", L"true", L"truncate", L"tsort",
     L"tty", L"type", L"typeset", L"ul", L"ulimit", L"umask", L"unalias", L"uname", L"unexpand",
     L"uniq", L"unlink", L"unvis", L"unix2dos", L"unset", L"uptime", L"uuidgen", L"ver",
     L"verify", L"version", L"vis", L"vmstat", L"vol", L"wait", L"watch", L"wc", L"wget",
@@ -206,16 +206,17 @@ static bool Shell_ReadLineInteractive(IShell* self, wchar_t* line, size_t maxLen
 
     while (1) {
         wint_t c = _getwch();
+        if (c == WEOF) return false;
         if (c == 0 || c == 0xE0) {
             wint_t ext = _getwch();
             if (ext == 72) { /* Up Arrow */
                 if (history_pos > 0) {
                     if (history_pos == g_history_count) {
-                        wcscpy_s(saved_current, MAX_LINE_LEN, line);
+                        wcsncpy_s(saved_current, MAX_LINE_LEN, line, _TRUNCATE);
                     }
                     history_pos--;
                     size_t old_length = length;
-                    wcscpy_s(line, maxLen, g_history[history_pos]);
+                    wcsncpy_s(line, maxLen, g_history[history_pos], _TRUNCATE);
                     length = wcslen(line);
                     cursor = length;
                     if (is_console) {
@@ -230,9 +231,9 @@ static bool Shell_ReadLineInteractive(IShell* self, wchar_t* line, size_t maxLen
                     history_pos++;
                     size_t old_length = length;
                     if (history_pos == g_history_count) {
-                        wcscpy_s(line, maxLen, saved_current);
+                        wcsncpy_s(line, maxLen, saved_current, _TRUNCATE);
                     } else {
-                        wcscpy_s(line, maxLen, g_history[history_pos]);
+                        wcsncpy_s(line, maxLen, g_history[history_pos], _TRUNCATE);
                     }
                     length = wcslen(line);
                     cursor = length;
@@ -583,9 +584,9 @@ static bool Shell_ReadLineInteractive(IShell* self, wchar_t* line, size_t maxLen
                     history_pos++;
                     size_t old_len = length;
                     if (history_pos == g_history_count) {
-                        wcscpy_s(line, maxLen, saved_current);
+                        wcsncpy_s(line, maxLen, saved_current, _TRUNCATE);
                     } else {
-                        wcscpy_s(line, maxLen, g_history[history_pos]);
+                        wcsncpy_s(line, maxLen, g_history[history_pos], _TRUNCATE);
                     }
                     length = wcslen(line);
                     cursor = length;
@@ -664,9 +665,9 @@ static bool Shell_ReadLineInteractive(IShell* self, wchar_t* line, size_t maxLen
                     history_pos++;
                     size_t old_length = length;
                     if (history_pos == g_history_count) {
-                        wcscpy_s(line, maxLen, saved_current);
+                        wcsncpy_s(line, maxLen, saved_current, _TRUNCATE);
                     } else {
-                        wcscpy_s(line, maxLen, g_history[history_pos]);
+                        wcsncpy_s(line, maxLen, g_history[history_pos], _TRUNCATE);
                     }
                     length = wcslen(line);
                     cursor = length;

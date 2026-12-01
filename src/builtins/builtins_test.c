@@ -176,12 +176,16 @@ static bool TestParsePrimary(TestParser* parser) {
             return false;
         }
         const wchar_t* right = parser->command->argv[parser->position++];
+        bool isExtended = (parser->command && parser->command->argv[0] &&
+            wcscmp(parser->command->argv[0], L"[[") == 0);
         if (wcscmp(op, L"=~") == 0)
             return GrepRegexMatch(right, left, false, false, false, NULL, NULL);
         if (wcscmp(op, L"=") == 0 || wcscmp(op, L"==") == 0) {
-            return CasePatternMatch(right, left);
+            return isExtended ? CasePatternMatch(right, left) : (wcscmp(left, right) == 0);
         }
-        if (wcscmp(op, L"!=") == 0) return !CasePatternMatch(right, left);
+        if (wcscmp(op, L"!=") == 0) {
+            return isExtended ? !CasePatternMatch(right, left) : (wcscmp(left, right) != 0);
+        }
         if (wcscmp(op, L"<") == 0) return wcscmp(left, right) < 0;
         if (wcscmp(op, L">") == 0) return wcscmp(left, right) > 0;
         long long lhs, rhs;
@@ -312,7 +316,9 @@ bool Builtin_Unset(IShell* shell, CommandAST* cmd, int* code) {
             *code = 2;
             return true;
         }
-        if (mode == UNSET_DEFAULT && !shell->env->Get(shell->env, name)) {
+        if (mode == UNSET_DEFAULT &&
+            !shell->env->Get(shell->env, name) &&
+            !Env_FindArray(shell->env, name)) {
             Shell_UnsetFunction(shell, name);
             continue;
         }

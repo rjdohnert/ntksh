@@ -131,6 +131,7 @@ static long long Batch_ArithmeticPrimary(BatchArithmeticParser* parser) {
                 Batch_ArithmeticSpaces(parser);
             }
             if (*parser->cursor == L')') parser->cursor++;
+            else { parser->invalid = true; return 0; }
             if (_wcsicmp(name, L"abs") == 0) return llabs(arg);
             if (_wcsicmp(name, L"sqrt") == 0) return (long long)sqrt((double)arg);
             if (_wcsicmp(name, L"pow") == 0) return (long long)pow((double)arg, (double)arg2);
@@ -455,7 +456,10 @@ bool Batch_EvaluateArithmetic(IShell* shell, BatchContext* context,
             while (*name && iswspace(*name)) name++;
             wchar_t* nameEnd = name + wcslen(name);
             while (nameEnd > name && iswspace(nameEnd[-1])) *--nameEnd = L'\0';
-            if (!*name) return false;
+            if (!*name || !(iswalpha(*name) || *name == L'_' || *name == L'$')) return false;
+            for (const wchar_t* np = name + 1; *np; np++) {
+                if (!(iswalnum(*np) || *np == L'_' || *np == L'.')) return false;
+            }
             wchar_t* valueText = equal + 1;
             BatchArithmeticParser parser = {
                 valueText, shell, context, false, 0
@@ -839,7 +843,7 @@ static bool Batch_ReadForSource(const wchar_t** cursor, wchar_t* source,
     size_t length = 0;
     if (*p == L'\'' || *p == L'"' || *p == L'`') {
         *quote = *p++;
-        const wchar_t* end = wcsrchr(p, *quote);
+        const wchar_t* end = wcschr(p, *quote);
         if (!end) return false;
         while (p < end) {
             if (length + 1 >= capacity) return false;
@@ -880,6 +884,7 @@ static int Batch_ExecuteForFLine(IShell* shell, BatchContext* context,
     if (options->allTokens) {
         variables[0].value = SafeStrDup(value);
     } else {
+        wchar_t* origValue = options->remainder ? SafeStrDup(value) : NULL;
         wchar_t* tokens[256];
         wchar_t* afterToken[256];
         size_t tokenCount = 0;
@@ -905,13 +910,12 @@ static int Batch_ExecuteForFLine(IShell* shell, BatchContext* context,
         if (options->remainder) {
             unsigned long last = options->tokenNumbers[
                 options->tokenCount - 1];
-            wchar_t* remainder = value;
-            if (last && last <= tokenCount) {
-                remainder = afterToken[last - 1];
-            } else {
-                remainder += wcslen(remainder);
+            const wchar_t* remainder = L"";
+            if (last && last <= tokenCount && origValue) {
+                remainder = origValue + (afterToken[last - 1] - value);
             }
             variables[options->tokenCount].value = SafeStrDup(remainder);
+            free(origValue);
         }
     }
     bool allocated = true;
@@ -1085,6 +1089,8 @@ static int Batch_ExecuteForF(IShell* shell, BatchContext* context,
             if (numberEnd == option + 5 || *numberEnd) return 2;
         } else if (_wcsnicmp(option, L"tokens=", 7) == 0) {
             options.tokenCount = 0;
+            options.remainder = false;
+            options.allTokens = false;
             wchar_t* token = option + 7;
             while (*token) {
                 if (*token == L'*') {

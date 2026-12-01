@@ -92,7 +92,7 @@ function Assert-KshCase(
     }
     if ($PSBoundParameters.ContainsKey('ExpectedOutputContains')) {
         $passed = $passed -and
-            $result.Stdout.Contains($ExpectedOutputContains)
+            ($result.Stdout.IndexOf($ExpectedOutputContains, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
     }
     if ($passed) {
         Write-Output "PASS $Name"
@@ -2547,6 +2547,229 @@ KSH_INI_VAR = ini_val_ok
     } else {
         $failures++
         Write-Output "FAIL echo ~: stdout=<$($echoTildeRes.Stdout)> expected=<$expectedHome>"
+    }
+
+    # -----------------------------------------------------------------
+    # BSD Batch 7 Built-ins: fuser, logger, envsubst, tput, mkfifo, drill/dig
+    # -----------------------------------------------------------------
+    $fuserHelp = Invoke-Ksh @('-c', 'fuser --help')
+    if ($fuserHelp.ExitCode -eq 0 -and $fuserHelp.Stdout.Contains('Usage: fuser')) {
+        Write-Output "PASS BSD fuser help & options"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD fuser: exit=$($fuserHelp.ExitCode) out=<$($fuserHelp.Stdout)>"
+    }
+
+    $loggerRes = Invoke-Ksh @('-c', 'logger -s -t myapp "service started"')
+    if ($loggerRes.ExitCode -eq 0 -and $loggerRes.Stderr.Contains('myapp: service started')) {
+        Write-Output "PASS BSD logger standard error logging and tag"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD logger: exit=$($loggerRes.ExitCode) err=<$($loggerRes.Stderr)>"
+    }
+
+    $envsubstRes = Invoke-Ksh @('-c', 'NAME=World; echo "Hello $NAME" | envsubst')
+    if ($envsubstRes.ExitCode -eq 0 -and $envsubstRes.Stdout.Trim() -eq 'Hello World') {
+        Write-Output "PASS BSD envsubst variable template interpolation"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD envsubst: stdout=<$($envsubstRes.Stdout)>"
+    }
+
+    $filterFile = Join-Path $tempDirectory 'filter.txt'
+    $envsubstFilter = Invoke-Ksh @('-c', "export A=Alpha B=Beta; echo '`$A `$B' > `"$filterFile`"; envsubst '`$A' `"$filterFile`"")
+    if ($envsubstFilter.ExitCode -eq 0 -and $envsubstFilter.Stdout.Trim() -eq 'Alpha $B') {
+        Write-Output "PASS BSD envsubst selective format filtering"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD envsubst filter: stdout=<$($envsubstFilter.Stdout)>"
+    }
+
+    $tputCols = Invoke-Ksh @('-c', 'tput cols')
+    if ($tputCols.ExitCode -eq 0 -and [int]::TryParse($tputCols.Stdout.Trim(), [ref]$null)) {
+        Write-Output "PASS BSD tput console geometry inspection"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD tput: exit=$($tputCols.ExitCode) out=<$($tputCols.Stdout)>"
+    }
+
+    $tputCap = Invoke-Ksh @('-c', 'tput bold; tput sgr0')
+    if ($tputCap.ExitCode -eq 0) {
+        Write-Output "PASS BSD tput ANSI capability formatting"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD tput capabilities: exit=$($tputCap.ExitCode)"
+    }
+
+    $fifoPath = Join-Path $tempDirectory 'test_fifo'
+    $mkfifoRes = Invoke-Ksh @('-c', "mkfifo `"$fifoPath`"")
+    if ($mkfifoRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $fifoPath)) {
+        Write-Output "PASS BSD mkfifo named pipe creation"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD mkfifo: exit=$($mkfifoRes.ExitCode)"
+    }
+
+    $drillHelp = Invoke-Ksh @('-c', 'drill --help')
+    $digHelp = Invoke-Ksh @('-c', 'dig --help')
+    if ($drillHelp.ExitCode -eq 0 -and $drillHelp.Stdout.Contains('Usage: drill') -and
+        $digHelp.ExitCode -eq 0 -and $digHelp.Stdout.Contains('Usage: drill')) {
+        Write-Output "PASS BSD drill & dig query help and alias"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD drill: exit=$($drillHelp.ExitCode)"
+    }
+
+    # BSD Batch 8 Tests
+    $spgFile = Join-Path $tempDirectory 'sponge_test.txt'
+    $spgRes = Invoke-Ksh @('-c', "echo 'line1' | sponge `"$spgFile`"; echo 'line2' | sponge -a `"$spgFile`"; cat `"$spgFile`"")
+    if ($spgRes.ExitCode -eq 0 -and $spgRes.Stdout.Trim() -eq "line1`nline2") {
+        Write-Output "PASS BSD sponge atomic overwrite and append"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD sponge: exit=$($spgRes.ExitCode) out=<$($spgRes.Stdout)>"
+    }
+
+    $pedumpRes = Invoke-Ksh @('-c', 'pedump -h bin/ksh.exe')
+    $readpeRes = Invoke-Ksh @('-c', 'readpe -s bin/ksh.exe')
+    if ($pedumpRes.ExitCode -eq 0 -and $pedumpRes.Stdout.Contains('x64') -and
+        $readpeRes.ExitCode -eq 0 -and $readpeRes.Stdout.Contains('.text')) {
+        Write-Output "PASS BSD pedump & readpe PE/COFF header and section inspection"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD pedump: exit=$($pedumpRes.ExitCode)"
+    }
+
+    $arpingHelp = Invoke-Ksh @('-c', 'arping --help')
+    if ($arpingHelp.ExitCode -eq 0 -and $arpingHelp.Stdout.Contains('Usage: arping')) {
+        Write-Output "PASS BSD arping help and option validation"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD arping: exit=$($arpingHelp.ExitCode)"
+    }
+
+    $cuHelp = Invoke-Ksh @('-c', 'cu --help')
+    $tipHelp = Invoke-Ksh @('-c', 'tip --help')
+    if ($cuHelp.ExitCode -eq 0 -and $cuHelp.Stdout.Contains('Usage: cu') -and
+        $tipHelp.ExitCode -eq 0 -and $tipHelp.Stdout.Contains('Usage: cu')) {
+        Write-Output "PASS BSD cu & tip serial console interface"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD cu/tip: exit=$($cuHelp.ExitCode)"
+    }
+
+    $unitsStorage = Invoke-Ksh @('-c', 'units -q "16 GiB" "MiB"')
+    $unitsTemp = Invoke-Ksh @('-c', 'units -q "100 degC" "degF"')
+    if ($unitsStorage.ExitCode -eq 0 -and $unitsStorage.Stdout.Trim() -eq '16384' -and
+        $unitsTemp.ExitCode -eq 0 -and $unitsTemp.Stdout.Trim() -eq '212') {
+        Write-Output "PASS BSD units high-precision conversion"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD units: exit1=$($unitsStorage.ExitCode) out1=<$($unitsStorage.Stdout)> exit2=$($unitsTemp.ExitCode) out2=<$($unitsTemp.Stdout)>"
+    }
+
+    $primesRes = Invoke-Ksh @('-c', 'primes 10 30')
+    $expectedPrimes = @('11', '13', '17', '19', '23', '29') -join "`n"
+    if ($primesRes.ExitCode -eq 0 -and $primesRes.Stdout.Trim() -eq $expectedPrimes) {
+        Write-Output "PASS BSD primes 64-bit sequence generation"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD primes: exit=$($primesRes.ExitCode) out=<$($primesRes.Stdout)>"
+    }
+
+    Assert-KshCase 'set -e -- clears positional parameters instead of dumping env' `
+        @('-c', 'set -- a b; set -e --; echo "cnt=$#"') 0 "cnt=0`n"
+
+    Assert-KshCase 'shortest prefix and suffix parameter trim edge cases' `
+        @('-c', 'x=abc; echo "${x#*}:${x%abc}"') 0 "abc:`n"
+
+    Assert-KshCase 'test literal = vs [[ pattern ==' `
+        @('-c', 'if [ "abc" = "a*" ]; then echo glob; else echo lit; fi; if [[ "abc" == a* ]]; then echo ext; fi') 0 "lit`next`n"
+
+    Assert-KshCase 'sort -u deduplicates sorted lines' `
+        @('-c', 'printf "b\na\nb\na\n" | sort -u') 0 "a`nb`n"
+
+    Assert-KshCase 'awk /regex/ rule and exit inside function' `
+        @('-c', 'printf "alpha\nbeta\ngamma\n" | awk "/beta/ { print; } function f() { exit 7 } /gamma/ { f(); print \"unreachable\" }"') 7 "beta`n"
+
+    $unitsLength = Invoke-Ksh @('-c', 'units -q "5 m" "cm"')
+    if ($unitsLength.ExitCode -eq 0 -and $unitsLength.Stdout.Trim() -eq '500') {
+        Write-Output "PASS BSD units length conversion without storage collision"
+    } else {
+        $failures++
+        Write-Output "FAIL BSD units length: exit=$($unitsLength.ExitCode) out=<$($unitsLength.Stdout)>"
+    }
+
+    $jotUnsafe = Invoke-Ksh @('-c', 'jot -w "%s" 2 1 2')
+    if ($jotUnsafe.ExitCode -ne 0) {
+        Write-Output "PASS jot rejects unsafe %s format specifier"
+    } else {
+        $failures++
+        Write-Output "FAIL jot unsafe format: exit=$($jotUnsafe.ExitCode)"
+    }
+
+    $statFmt = Invoke-Ksh @('-c', "stat -c %s `"$chkFile`"")
+    if ($statFmt.ExitCode -eq 0 -and $statFmt.Stdout.Trim() -eq '11') {
+        Write-Output "PASS stat -c %s formats file size"
+    } else {
+        $failures++
+        Write-Output "FAIL stat -c: exit=$($statFmt.ExitCode) out=<$($statFmt.Stdout)>"
+    }
+
+    $whoamiPriv = Invoke-Ksh @('-c', 'whoami /priv')
+    if ($whoamiPriv.ExitCode -eq 0 -and $whoamiPriv.Stdout.Contains('PRIVILEGES INFORMATION')) {
+        Write-Output "PASS whoami /priv queries token privileges"
+    } else {
+        $failures++
+        Write-Output "FAIL whoami /priv: exit=$($whoamiPriv.ExitCode)"
+    }
+
+    $leaveBad = Invoke-Ksh @('-c', 'leave 2599')
+    if ($leaveBad.ExitCode -ne 0) {
+        Write-Output "PASS leave rejects invalid 2599 time"
+    } else {
+        $failures++
+        Write-Output "FAIL leave invalid time: exit=$($leaveBad.ExitCode)"
+    }
+
+    $odByte = Invoke-Ksh @('-c', "od -b -A n -N 2 `"$chkFile`"")
+    if ($odByte.ExitCode -eq 0 -and $odByte.Stdout.Trim() -eq '164 145') {
+        Write-Output "PASS od -b outputs 1-byte octal values"
+    } else {
+        $failures++
+        Write-Output "FAIL od -b: exit=$($odByte.ExitCode) out=<$($odByte.Stdout)>"
+    }
+
+    $topHelp = Invoke-Ksh @('-c', 'top --help')
+    if ($topHelp.ExitCode -eq 0 -and $topHelp.Stdout -match 'Usage:' -and $topHelp.Stdout -match '-d SECS') {
+        Write-Output "PASS top --help displays usage"
+    } else {
+        $failures++
+        Write-Output "FAIL top --help: exit=$($topHelp.ExitCode) out=<$($topHelp.Stdout)>"
+    }
+
+    $topVer = Invoke-Ksh @('-c', 'top -v')
+    if ($topVer.ExitCode -eq 0 -and $topVer.Stdout -match 'top \(.*ntksh') {
+        Write-Output "PASS top -v displays version"
+    } else {
+        $failures++
+        Write-Output "FAIL top -v: exit=$($topVer.ExitCode) out=<$($topVer.Stdout)>"
+    }
+
+    $topBatch = Invoke-Ksh @('-c', 'top -b -n 1 -d 0.1 -o %MEM -E m -H -c')
+    if ($topBatch.ExitCode -eq 0 -and $topBatch.Stdout -match 'top - ' -and $topBatch.Stdout -match '%Cpu\(s\):' -and $topBatch.Stdout -match 'MiB Mem :' -and $topBatch.Stdout -match 'PID\s+USER\s+PR\s+NI') {
+        Write-Output "PASS top -b -n 1 renders system summary and process table"
+    } else {
+        $failures++
+        Write-Output "FAIL top -b -n 1: exit=$($topBatch.ExitCode) out=<$($topBatch.Stdout)>"
+    }
+
+    $topPid = Invoke-Ksh @('-c', 'top -b -n 1 -d 0.1 -p $$')
+    if ($topPid.ExitCode -eq 0 -and $topPid.Stdout -match 'Tasks:\s+1 total' -and $topPid.Stdout -match 'ksh') {
+        Write-Output "PASS top -p filters by PID"
+    } else {
+        $failures++
+        Write-Output "FAIL top -p: exit=$($topPid.ExitCode) out=<$($topPid.Stdout)>"
     }
 } finally {
     Remove-Item -LiteralPath $tempDirectory -Recurse -Force

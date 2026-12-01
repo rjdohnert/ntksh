@@ -536,7 +536,7 @@ static void ns_resolve_pending(void) {
     }
     for (DWORD k = 0; k < nh; k++) {
         NsNameCache* c = &ns_cache[owner[k]];
-        if (jobs[k]->done) wcscpy_s(c->name, sizeof(c->name) / sizeof(c->name[0]), jobs[k]->name);
+        if (InterlockedOr(&jobs[k]->done, 0)) wcscpy_s(c->name, sizeof(c->name) / sizeof(c->name[0]), jobs[k]->name);
         else c->name[0] = 0;
         c->done = 1;
         CloseHandle(h[k]);
@@ -1027,7 +1027,7 @@ bool Builtin_Netstat(CommandAST* cmd, int* code) {
     ns_ncache = 0;
     if (mask_set) mask = mask_set;
     if (family == AF_INET) mask &= (NS_TCP4 | NS_UDP4 | NS_IP);
-    else if (family == AF_INET6) mask &= (NS_TCP6 | NS_UDP6);
+    else if (family == AF_INET6) mask &= (NS_TCP6 | NS_UDP6 | NS_IP);
 
     if (has_wait) {
         ns_watch(iface, wait_sec, howmany, has_count);
@@ -1046,12 +1046,12 @@ bool Builtin_Netstat(CommandAST* cmd, int* code) {
             else ns_stats_ip(fam);
         }
         if (any || (mask & (NS_TCP4 | NS_TCP6))) {
-            if (family == 0) { ns_stats_tcp(AF_INET); ns_stats_tcp(AF_INET6); }
-            else ns_stats_tcp(fam);
+            if (mask & NS_TCP4) ns_stats_tcp(AF_INET);
+            if (mask & NS_TCP6) ns_stats_tcp(AF_INET6);
         }
         if (any || (mask & (NS_UDP4 | NS_UDP6))) {
-            if (family == 0) { ns_stats_udp(AF_INET); ns_stats_udp(AF_INET6); }
-            else ns_stats_udp(fam);
+            if (mask & NS_UDP4) ns_stats_udp(AF_INET);
+            if (mask & NS_UDP6) ns_stats_udp(AF_INET6);
         }
     } else {
         ns_socket_list(mask & ~NS_IP, opt_a, opt_l, opt_n, opt_v);
@@ -1564,15 +1564,26 @@ static int NetDownloadUrl(const wchar_t* url,
 
     char buffer[8192];
     DWORD bytesRead = 0;
-    while (WinHttpReadData(hRequest, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0) {
-        fwrite(buffer, 1, bytesRead, outFp);
+    BOOL readOk = TRUE;
+    bool writeErr = false;
+    HANDLE hStdOut = (!mustClose) ? GetStdHandle(STD_OUTPUT_HANDLE) : INVALID_HANDLE_VALUE;
+    while ((readOk = WinHttpReadData(hRequest, buffer, sizeof(buffer), &bytesRead)) && bytesRead > 0) {
+        if (mustClose || hStdOut == INVALID_HANDLE_VALUE || hStdOut == NULL) {
+            if (fwrite(buffer, 1, bytesRead, outFp) != bytesRead) { writeErr = true; break; }
+        } else {
+            DWORD written = 0;
+            if (!WriteFile(hStdOut, buffer, bytesRead, &written, NULL) || written != bytesRead) {
+                writeErr = true;
+                break;
+            }
+        }
     }
 
     if (mustClose) fclose(outFp);
     WinHttpCloseHandle(hRequest);
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
-    return 0;
+    return (!readOk || writeErr) ? 1 : 0;
 }
 
 bool Builtin_Curl(CommandAST* cmd, int* code) {
@@ -1615,8 +1626,8 @@ bool Builtin_Curl(CommandAST* cmd, int* code) {
                 post_data = cmd->argv[++i];
             } else if ((wcscmp(arg, L"-H") == 0 || wcscmp(arg, L"--header") == 0) && i + 1 < cmd->argc) {
                 const wchar_t* h = cmd->argv[++i];
-                if (headers_buf[0]) wcscat_s(headers_buf, _countof(headers_buf), L"\r\n");
-                wcscat_s(headers_buf, _countof(headers_buf), h);
+                if (headers_buf[0]) wcsncat_s(headers_buf, _countof(headers_buf), L"\r\n", _TRUNCATE);
+                wcsncat_s(headers_buf, _countof(headers_buf), h, _TRUNCATE);
             }
         } else {
             target_url = arg;

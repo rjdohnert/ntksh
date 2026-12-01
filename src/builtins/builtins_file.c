@@ -108,8 +108,10 @@ static void LsPrintSingle(const LsOpts* opts, const LsItem* item, const wchar_t*
         if (opts->opt_c) ft = &item->ctime;
         else if (opts->opt_u) ft = &item->atime;
 
+        FILETIME localFt;
         SYSTEMTIME st;
-        FileTimeToSystemTime(ft, &st);
+        if (FileTimeToLocalFileTime(ft, &localFt)) FileTimeToSystemTime(&localFt, &st);
+        else FileTimeToSystemTime(ft, &st);
 
         wchar_t time_buf[64];
         if (opts->opt_T) {
@@ -519,6 +521,7 @@ static bool CopyRecursive(const wchar_t* src, const wchar_t* dst, bool force, bo
             return true;
         }
         CreateDirectoryW(dst, NULL);
+        bool all_ok = true;
         wchar_t smask[KSH_PATH_MAX];
         _snwprintf_s(smask, _countof(smask), _TRUNCATE, L"%ls\\*", src);
         WIN32_FIND_DATAW fd;
@@ -529,11 +532,11 @@ static bool CopyRecursive(const wchar_t* src, const wchar_t* dst, bool force, bo
                 wchar_t sub_src[KSH_PATH_MAX], sub_dst[KSH_PATH_MAX];
                 _snwprintf_s(sub_src, _countof(sub_src), _TRUNCATE, L"%ls\\%ls", src, fd.cFileName);
                 _snwprintf_s(sub_dst, _countof(sub_dst), _TRUNCATE, L"%ls\\%ls", dst, fd.cFileName);
-                CopyRecursive(sub_src, sub_dst, force, preserve);
+                if (!CopyRecursive(sub_src, sub_dst, force, preserve)) all_ok = false;
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
-        return true;
+        return all_ok;
     } else {
         return CopyFileW(src, dst, !force) != 0;
     }
@@ -558,6 +561,10 @@ bool Builtin_Cp(IShell* shell, CommandAST* cmd, int* code) {
 
     for (int i = 1; i < cmd->argc; i++) {
         const wchar_t* arg = cmd->argv[i];
+        if (wcscmp(arg, L"--") == 0 && file_start == -1) {
+            if (i + 1 < cmd->argc) file_start = i + 1;
+            break;
+        }
         if (arg[0] == L'-' && arg[1] != L'\0' && file_start == -1) {
             for (int j = 1; arg[j]; j++) {
                 if (arg[j] == L'r' || arg[j] == L'R' || arg[j] == L'a') recursive = true;
@@ -581,6 +588,11 @@ bool Builtin_Cp(IShell* shell, CommandAST* cmd, int* code) {
     const wchar_t* dest = cmd->argv[cmd->argc - 1];
     DWORD dest_attr = GetFileAttributesW(dest);
     bool dest_is_dir = (dest_attr != INVALID_FILE_ATTRIBUTES && (dest_attr & FILE_ATTRIBUTE_DIRECTORY));
+    if (files_count > 2 && !dest_is_dir) {
+        fwprintf(stderr, L"cp: target '%ls' is not a directory\n", dest);
+        *code = 1;
+        return true;
+    }
 
     int ret = 0;
     for (int i = file_start; i < cmd->argc - 1; i++) {
@@ -636,6 +648,10 @@ bool Builtin_Mv(IShell* shell, CommandAST* cmd, int* code) {
 
     for (int i = 1; i < cmd->argc; i++) {
         const wchar_t* arg = cmd->argv[i];
+        if (wcscmp(arg, L"--") == 0 && file_start == -1) {
+            if (i + 1 < cmd->argc) file_start = i + 1;
+            break;
+        }
         if (arg[0] == L'-' && arg[1] != L'\0' && file_start == -1) {
             for (int j = 1; arg[j]; j++) {
                 if (arg[j] == L'f') { force = true; noclobber = false; }
@@ -657,6 +673,11 @@ bool Builtin_Mv(IShell* shell, CommandAST* cmd, int* code) {
     const wchar_t* dest = cmd->argv[cmd->argc - 1];
     DWORD dest_attr = GetFileAttributesW(dest);
     bool dest_is_dir = (dest_attr != INVALID_FILE_ATTRIBUTES && (dest_attr & FILE_ATTRIBUTE_DIRECTORY));
+    if (files_count > 2 && !dest_is_dir) {
+        fwprintf(stderr, L"cp: target '%ls' is not a directory\n", dest);
+        *code = 1;
+        return true;
+    }
 
     int ret = 0;
     for (int i = file_start; i < cmd->argc - 1; i++) {
@@ -724,6 +745,9 @@ static bool DeleteRecursive(const wchar_t* path, bool force, bool verbose) {
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
+        if (attr & FILE_ATTRIBUTE_READONLY) {
+            SetFileAttributesW(path, attr & ~FILE_ATTRIBUTE_READONLY);
+        }
         if (RemoveDirectoryW(path)) {
             if (verbose) wprintf(L"removed directory '%ls'\n", path);
             return true;
@@ -758,6 +782,10 @@ bool Builtin_Rm(CommandAST* cmd, int* code) {
 
     for (int i = 1; i < cmd->argc; i++) {
         const wchar_t* arg = cmd->argv[i];
+        if (wcscmp(arg, L"--") == 0 && file_start == -1) {
+            if (i + 1 < cmd->argc) file_start = i + 1;
+            break;
+        }
         if (arg[0] == L'-' && arg[1] != L'\0' && file_start == -1) {
             for (int j = 1; arg[j]; j++) {
                 if (arg[j] == L'f') force = true;
@@ -835,6 +863,10 @@ bool Builtin_Ln(CommandAST* cmd, int* code) {
 
     for (int i = 1; i < cmd->argc; i++) {
         const wchar_t* arg = cmd->argv[i];
+        if (wcscmp(arg, L"--") == 0 && file_start == -1) {
+            if (i + 1 < cmd->argc) file_start = i + 1;
+            break;
+        }
         if (arg[0] == L'-' && arg[1] != L'\0' && file_start == -1) {
             for (int j = 1; arg[j]; j++) {
                 if (arg[j] == L's') symlink = true;
@@ -865,6 +897,14 @@ bool Builtin_Ln(CommandAST* cmd, int* code) {
     }
 
     if (force) {
+        wchar_t fullTarget[KSH_PATH_MAX] = {0}, fullLink[KSH_PATH_MAX] = {0};
+        DWORD tl = GetFullPathNameW(target, _countof(fullTarget), fullTarget, NULL);
+        DWORD ll = GetFullPathNameW(link_name, _countof(fullLink), fullLink, NULL);
+        if (tl > 0 && ll > 0 && _wcsicmp(fullTarget, fullLink) == 0) {
+            fwprintf(stderr, L"ln: '%ls' and '%ls' are the same file\n", target, link_name);
+            *code = 1;
+            return true;
+        }
         DeleteFileW(link_name);
         RemoveDirectoryW(link_name);
     }
@@ -1092,16 +1132,16 @@ bool Builtin_Xargs(IShell* shell, CommandAST* cmd, int* code) {
 static unsigned __int64 DuRecurse(const wchar_t* root, int depth, int max_depth,
                                    bool human, bool summary_only, bool all_files, bool in_mb) {
     unsigned __int64 total_bytes = 0;
-    wchar_t pattern[MAX_PATH];
-    swprintf_s(pattern, MAX_PATH, L"%ls\\*", root);
+    wchar_t pattern[KSH_PATH_MAX];
+    if (swprintf_s(pattern, _countof(pattern), L"%ls\\*", root) < 0) return 0;
     WIN32_FIND_DATAW fd;
     HANDLE hFind = FindFirstFileW(pattern, &fd);
     if (hFind != INVALID_HANDLE_VALUE) {
         do {
             if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-            wchar_t sub_path[MAX_PATH];
-            swprintf_s(sub_path, MAX_PATH, L"%ls\\%ls", root, fd.cFileName);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            wchar_t sub_path[KSH_PATH_MAX];
+            if (swprintf_s(sub_path, _countof(sub_path), L"%ls\\%ls", root, fd.cFileName) < 0) continue;
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
                 unsigned __int64 dir_sz = DuRecurse(sub_path, depth + 1, max_depth, human, summary_only, all_files, in_mb);
                 total_bytes += dir_sz;
                 if (!summary_only && (max_depth < 0 || depth + 1 <= max_depth)) {
@@ -1162,7 +1202,9 @@ bool Builtin_Du(CommandAST* cmd, int* code) {
         else if (wcscmp(a, L"-s") == 0 || wcscmp(a, L"--summarize") == 0) summary = true;
         else if (wcscmp(a, L"-k") == 0) { in_mb = false; }
         else if (wcscmp(a, L"-m") == 0) { in_mb = true; }
-        else if ((wcscmp(a, L"-d") == 0 || wcscmp(a, L"--max-depth") == 0) && i + 1 < cmd->argc) {
+        else if (wcsncmp(a, L"--max-depth=", 12) == 0) {
+            max_depth = (int)wcstol(a + 12, NULL, 10);
+        } else if ((wcscmp(a, L"-d") == 0 || wcscmp(a, L"--max-depth") == 0) && i + 1 < cmd->argc) {
             max_depth = (int)wcstol(cmd->argv[++i], NULL, 10);
         } else if (a[0] != L'-' && target_count < 64) {
             targets[target_count++] = a;
@@ -1172,11 +1214,13 @@ bool Builtin_Du(CommandAST* cmd, int* code) {
     if (target_count == 0) { targets[0] = def_target; target_count = 1; }
 
     unsigned __int64 grand_total = 0;
+    int du_ret = 0;
     for (int i = 0; i < target_count; i++) {
         const wchar_t* path = targets[i];
         DWORD attr = GetFileAttributesW(path);
         if (attr == INVALID_FILE_ATTRIBUTES) {
             fwprintf(stderr, L"du: cannot access '%ls': No such file or directory\n", path);
+            du_ret = 1;
             continue;
         }
         if (attr & FILE_ATTRIBUTE_DIRECTORY) {
@@ -1216,7 +1260,7 @@ bool Builtin_Du(CommandAST* cmd, int* code) {
             wprintf(L"%llu\ttotal\n", (grand_total + 1023) / 1024);
         }
     }
-    *code = 0;
+    *code = du_ret;
     return true;
 }
 
@@ -1311,11 +1355,15 @@ bool Builtin_Stat(CommandAST* cmd, int* code) {
     }
 
     bool terse = false;
+    bool deref = false;
     const wchar_t* fmt = NULL;
     int first_file = 1;
 
     for (int i = 1; i < cmd->argc; i++) {
         if (wcscmp(cmd->argv[i], L"-t") == 0 || wcscmp(cmd->argv[i], L"--terse") == 0) terse = true;
+        else if (wcscmp(cmd->argv[i], L"-L") == 0 || wcscmp(cmd->argv[i], L"--dereference") == 0) deref = true;
+        else if (wcsncmp(cmd->argv[i], L"--format=", 9) == 0) fmt = cmd->argv[i] + 9;
+        else if (wcsncmp(cmd->argv[i], L"-c", 2) == 0 && cmd->argv[i][2] != L'\0') fmt = cmd->argv[i] + 2;
         else if ((wcscmp(cmd->argv[i], L"-c") == 0 || wcscmp(cmd->argv[i], L"--format") == 0) && i + 1 < cmd->argc) {
             fmt = cmd->argv[++i];
         } else if (cmd->argv[i][0] != L'-') {
@@ -1329,13 +1377,13 @@ bool Builtin_Stat(CommandAST* cmd, int* code) {
         *code = 1;
         return true;
     }
-    (void)fmt;
 
     int ret = 0;
     for (int fi = first_file; fi < cmd->argc; fi++) {
         const wchar_t* path = cmd->argv[fi];
+        DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (deref ? 0 : FILE_FLAG_OPEN_REPARSE_POINT);
         HANDLE hFile = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                   NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+                                   NULL, OPEN_EXISTING, flags, NULL);
         if (hFile == INVALID_HANDLE_VALUE) {
             fwprintf(stderr, L"stat: cannot statx '%ls': No such file or directory\n", path);
             ret = 1;
@@ -1358,7 +1406,34 @@ bool Builtin_Stat(CommandAST* cmd, int* code) {
         FormatFileTimeStr(&info.ftLastWriteTime, mtime, _countof(mtime));
         FormatFileTimeStr(&info.ftCreationTime, ctime, _countof(ctime));
 
-        if (terse) {
+        if (fmt) {
+            unsigned __int64 inode = ((unsigned __int64)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+            unsigned __int64 blocks = (sz.QuadPart + 511) / 512;
+            ULARGE_INTEGER mtime_uli;
+            mtime_uli.LowPart = info.ftLastWriteTime.dwLowDateTime;
+            mtime_uli.HighPart = info.ftLastWriteTime.dwHighDateTime;
+            long long epoch = (long long)((mtime_uli.QuadPart - 116444736000000000ULL) / 10000000ULL);
+            for (const wchar_t* fp = fmt; *fp; fp++) {
+                if (*fp == L'%' && fp[1]) {
+                    fp++;
+                    switch (*fp) {
+                    case L'n': wprintf(L"%ls", path); break;
+                    case L's': wprintf(L"%llu", sz.QuadPart); break;
+                    case L'b': wprintf(L"%llu", blocks); break;
+                    case L'F': wprintf(L"%ls", type_str); break;
+                    case L'i': wprintf(L"%llu", inode); break;
+                    case L'h': wprintf(L"%u", info.nNumberOfLinks); break;
+                    case L'Y': wprintf(L"%lld", epoch); break;
+                    case L'a': wprintf(L"%o", is_dir ? 0755 : 0644); break;
+                    case L'%': putwchar(L'%'); break;
+                    default: wprintf(L"%%%lc", *fp); break;
+                    }
+                } else {
+                    putwchar(*fp);
+                }
+            }
+            putwchar(L'\n');
+        } else if (terse) {
             wprintf(L"%ls %llu %u %x %u %u %llx %u %u %ls %ls %ls\n",
                     path, sz.QuadPart, (unsigned int)((sz.QuadPart + 511) / 512), info.dwFileAttributes,
                     0, 0, ((unsigned __int64)info.nFileIndexHigh << 32) | info.nFileIndexLow,
@@ -1631,7 +1706,7 @@ bool Builtin_File(CommandAST* cmd, int* code) {
         } else if (n >= 3 && buf[0] == 0xFF && buf[1] == 0xD8 && buf[2] == 0xFF) {
             desc = L"JPEG image data";
             mime_desc = L"image/jpeg; charset=binary";
-        } else if (n >= 3 && (memcmp(buf, "GIF87a", 6) == 0 || memcmp(buf, "GIF89a", 6) == 0)) {
+        } else if (n >= 6 && (memcmp(buf, "GIF87a", 6) == 0 || memcmp(buf, "GIF89a", 6) == 0)) {
             desc = L"GIF image data";
             mime_desc = L"image/gif; charset=binary";
         } else if (n >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) {

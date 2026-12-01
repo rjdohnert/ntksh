@@ -41,6 +41,8 @@ $sources = @(
     "src\builtins\builtins_bsd4.c",
     "src\builtins\builtins_bsd5.c",
     "src\builtins\builtins_bsd6.c",
+    "src\builtins\builtins_bsd7.c",
+    "src\builtins\builtins_bsd8.c",
     "src\builtins\dispatch.c",
     "src\help\help.c",
     "src\main.c"

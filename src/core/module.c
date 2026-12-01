@@ -265,8 +265,14 @@ bool Module_LoadNative(const wchar_t* path, const wchar_t* alias_cmd, wchar_t* e
     }
 
     if (alias_cmd && alias_cmd[0] && !Module_IsDynamicBuiltin(alias_cmd)) {
-        if (wcslen(alias_cmd) > 64) {
+        if (wcslen(alias_cmd) >= 64) {
             if (err_buf && err_cap) swprintf_s(err_buf, err_cap, L"alias command name too long");
+            s_currentlyLoadingDll = NULL;
+            for (size_t i = s_dynamicBuiltinCount; i-- > 0; ) {
+                if (s_dynamicBuiltins[i].ownerModule == hMod) {
+                    s_dynamicBuiltins[i] = s_dynamicBuiltins[--s_dynamicBuiltinCount];
+                }
+            }
             FreeLibrary(hMod);
             return false;
         }
@@ -304,6 +310,11 @@ bool Module_LoadNative(const wchar_t* path, const wchar_t* alias_cmd, wchar_t* e
     s_currentlyLoadingDll = NULL;
 
     if (!loadedSuccessfully) {
+        for (size_t i = s_dynamicBuiltinCount; i-- > 0; ) {
+            if (s_dynamicBuiltins[i].ownerModule == hMod) {
+                s_dynamicBuiltins[i] = s_dynamicBuiltins[--s_dynamicBuiltinCount];
+            }
+        }
         FreeLibrary(hMod);
         return false;
     }
@@ -377,22 +388,26 @@ bool Module_UnloadNative(const wchar_t* name_or_path) {
 /* Script Module Importing (KSH_MODULE_PATH)                                 */
 /* ------------------------------------------------------------------------- */
 
+static bool IsRegularFileAttr(DWORD attr) {
+    return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
 static bool FindScriptModule(const wchar_t* modName, wchar_t* outPath, size_t outCap) {
     /* 1. Try directly if path exists */
-    if (GetFileAttributesW(modName) != INVALID_FILE_ATTRIBUTES) {
+    if (IsRegularFileAttr(GetFileAttributesW(modName))) {
         wcscpy_s(outPath, outCap, modName);
         return true;
     }
 
-    wchar_t withExt[MAX_PATH];
-    swprintf_s(withExt, _countof(withExt), L"%ls.ksh", modName);
-    if (GetFileAttributesW(withExt) != INVALID_FILE_ATTRIBUTES) {
+    wchar_t withExt[KSH_PATH_MAX];
+    if (swprintf_s(withExt, _countof(withExt), L"%ls.ksh", modName) >= 0 &&
+        IsRegularFileAttr(GetFileAttributesW(withExt))) {
         wcscpy_s(outPath, outCap, withExt);
         return true;
     }
 
-    swprintf_s(withExt, _countof(withExt), L"%ls.kshm", modName);
-    if (GetFileAttributesW(withExt) != INVALID_FILE_ATTRIBUTES) {
+    if (swprintf_s(withExt, _countof(withExt), L"%ls.kshm", modName) >= 0 &&
+        IsRegularFileAttr(GetFileAttributesW(withExt))) {
         wcscpy_s(outPath, outCap, withExt);
         return true;
     }
@@ -421,16 +436,16 @@ static bool FindScriptModule(const wchar_t* modName, wchar_t* outPath, size_t ou
     wchar_t* token = wcstok_s(pathCopy, L";", &context);
     while (token) {
         /* try dir/modName.ksh */
-        swprintf_s(outPath, outCap, L"%ls\\%ls.ksh", token, modName);
-        if (GetFileAttributesW(outPath) != INVALID_FILE_ATTRIBUTES) return true;
+        if (swprintf_s(outPath, outCap, L"%ls\\%ls.ksh", token, modName) >= 0 &&
+            IsRegularFileAttr(GetFileAttributesW(outPath))) return true;
 
         /* try dir/modName.kshm */
-        swprintf_s(outPath, outCap, L"%ls\\%ls.kshm", token, modName);
-        if (GetFileAttributesW(outPath) != INVALID_FILE_ATTRIBUTES) return true;
+        if (swprintf_s(outPath, outCap, L"%ls\\%ls.kshm", token, modName) >= 0 &&
+            IsRegularFileAttr(GetFileAttributesW(outPath))) return true;
 
         /* try dir/modName/modName.ksh */
-        swprintf_s(outPath, outCap, L"%ls\\%ls\\%ls.ksh", token, modName, modName);
-        if (GetFileAttributesW(outPath) != INVALID_FILE_ATTRIBUTES) return true;
+        if (swprintf_s(outPath, outCap, L"%ls\\%ls\\%ls.ksh", token, modName, modName) >= 0 &&
+            IsRegularFileAttr(GetFileAttributesW(outPath))) return true;
 
         token = wcstok_s(NULL, L";", &context);
     }

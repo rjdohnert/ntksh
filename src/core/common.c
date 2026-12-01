@@ -18,6 +18,7 @@ KshArena* KshArena_Create(size_t default_block_size) {
 
 void* KshArena_Alloc(KshArena* arena, size_t size) {
     if (!arena || size == 0) return NULL;
+    if (size > SIZE_MAX - 15 - sizeof(KshArenaBlock)) return NULL;
     /* Align to 16 bytes for 64-bit alignment */
     size_t aligned = (size + 15) & ~((size_t)15);
 
@@ -90,6 +91,54 @@ void KshArena_Destroy(KshArena* arena) {
 }
 
 /* ========================================================================= */
+/* KshStream: Fast Sfio-Style Stream Buffer Engine                          */
+/* ========================================================================= */
+
+KshStreamBuffer* KshStream_OpenMemory(size_t initial_cap) {
+    KshStreamBuffer* s = (KshStreamBuffer*)calloc(1, sizeof(KshStreamBuffer));
+    if (!s) return NULL;
+    s->capacity = initial_cap >= 256 ? initial_cap : 1024;
+    s->buffer = (char*)malloc(s->capacity);
+    if (!s->buffer) { free(s); return NULL; }
+    s->is_memory = true;
+    s->hFile = INVALID_HANDLE_VALUE;
+    return s;
+}
+
+size_t KshStream_Write(KshStreamBuffer* stream, const void* data, size_t bytes) {
+    if (!stream || !data || bytes == 0) return 0;
+    if (bytes > SIZE_MAX - stream->pos) return 0;
+    if (stream->pos + bytes > stream->capacity) {
+        if (stream->capacity > (SIZE_MAX - bytes) / 2) return 0;
+        size_t new_cap = (stream->capacity * 2) + bytes;
+        char* new_buf = (char*)realloc(stream->buffer, new_cap);
+        if (!new_buf) return 0;
+        stream->buffer = new_buf;
+        stream->capacity = new_cap;
+    }
+    memcpy(stream->buffer + stream->pos, data, bytes);
+    stream->pos += bytes;
+    if (stream->pos > stream->size) stream->size = stream->pos;
+    return bytes;
+}
+
+size_t KshStream_Read(KshStreamBuffer* stream, void* out_data, size_t bytes) {
+    if (!stream || !out_data || bytes == 0 || stream->pos >= stream->size) return 0;
+    size_t avail = stream->size - stream->pos;
+    size_t to_read = bytes < avail ? bytes : avail;
+    memcpy(out_data, stream->buffer + stream->pos, to_read);
+    stream->pos += to_read;
+    return to_read;
+}
+
+void KshStream_Close(KshStreamBuffer* stream) {
+    if (!stream) return;
+    if (stream->buffer) free(stream->buffer);
+    if (stream->hFile != INVALID_HANDLE_VALUE) CloseHandle(stream->hFile);
+    free(stream);
+}
+
+/* ========================================================================= */
 /* Long Path (Extended NT Path > MAX_PATH) Support                           */
 /* ========================================================================= */
 
@@ -146,10 +195,13 @@ wchar_t* Ksh_ToExtendedPath(const wchar_t* path, wchar_t* out_buf, size_t out_ca
        - Drive-letter path: C:\... -> \\?\C:\...
     */
     if (resolved[0] == L'\\' && resolved[1] == L'\\') {
+        if (len + 7 >= out_cap) return NULL;
         swprintf_s(out_buf, out_cap, L"\\\\?\\UNC\\%ls", resolved + 2);
     } else if (iswalpha(resolved[0]) && resolved[1] == L':' && resolved[2] == L'\\') {
+        if (len + 5 >= out_cap) return NULL;
         swprintf_s(out_buf, out_cap, L"\\\\?\\%ls", resolved);
     } else {
+        if (len >= out_cap) return NULL;
         wcsncpy_s(out_buf, out_cap, resolved, _TRUNCATE);
     }
 
@@ -418,6 +470,7 @@ static double KshArithPrimaryInner(KshArithParser* p) {
                     KshArithSkip(p);
                 }
                 if (*p->cursor == L')') p->cursor++;
+                else { p->error = true; return 0.0; }
                 p->has_float = true;
                 if (_wcsicmp(name, L"sqrt") == 0) return sqrt(arg);
                 if (_wcsicmp(name, L"sin") == 0) return sin(arg);
@@ -452,7 +505,12 @@ static double KshArithPrimaryInner(KshArithParser* p) {
                 if (valStr && *valStr) {
                     wchar_t* endp = NULL;
                     double v = wcstod(valStr, &endp);
-                    if (wcschr(valStr, L'.') || wcschr(valStr, L'e') || wcschr(valStr, L'E')) p->has_float = true;
+                    if (endp != valStr) {
+                        while (*endp && iswspace(*endp)) endp++;
+                        if (*endp == L'\0' && (wcschr(valStr, L'.') || wcschr(valStr, L'e') || wcschr(valStr, L'E'))) {
+                            p->has_float = true;
+                        }
+                    }
                     return v;
                 }
             }
@@ -666,7 +724,9 @@ bool Ksh_EvaluateArithmetic(IShell* shell, const wchar_t* expr, long long* out_i
 }
 
 bool Ksh_AppendShellWord(wchar_t* buf, size_t cap, const wchar_t* word) {
-    size_t used = wcslen(buf);
+    if (!buf || !word || cap == 0) return false;
+    size_t origUsed = wcslen(buf);
+    size_t used = origUsed;
     bool plain = *word != L'\0';
     for (const wchar_t* p = word; *p && plain; p++) {
         if (!(iswalnum(*p) || wcschr(L"_-./:=+,@%", *p))) plain = false;
@@ -675,24 +735,24 @@ bool Ksh_AppendShellWord(wchar_t* buf, size_t cap, const wchar_t* word) {
     else if (used) return false;
     if (plain) {
         size_t wl = wcslen(word);
-        if (used + wl >= cap) return false;
+        if (used + wl >= cap) { buf[origUsed] = L'\0'; return false; }
         memcpy(buf + used, word, (wl + 1) * sizeof(wchar_t));
         return true;
     }
     /* Single quotes suppress all expansion; embedded ' becomes '\'' */
-    if (used + 1 >= cap) return false;
+    if (used + 1 >= cap) { buf[origUsed] = L'\0'; return false; }
     buf[used++] = L'\'';
     for (const wchar_t* p = word; *p; p++) {
         if (*p == L'\'') {
-            if (used + 4 >= cap) return false;
+            if (used + 4 >= cap) { buf[origUsed] = L'\0'; return false; }
             memcpy(buf + used, L"'\\''", 4 * sizeof(wchar_t));
             used += 4;
         } else {
-            if (used + 1 >= cap) return false;
+            if (used + 1 >= cap) { buf[origUsed] = L'\0'; return false; }
             buf[used++] = *p;
         }
     }
-    if (used + 2 > cap) return false;
+    if (used + 2 > cap) { buf[origUsed] = L'\0'; return false; }
     buf[used++] = L'\'';
     buf[used] = L'\0';
     return true;

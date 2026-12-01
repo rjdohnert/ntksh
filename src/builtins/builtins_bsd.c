@@ -899,19 +899,47 @@ bool Builtin_Jot(CommandAST* cmd, int* code) {
     bool is_float = (precision > 0 || (pos_args > 1 && (wcschr(cmd->argv[arg_idx + 1], L'.') != NULL)) ||
                      (pos_args > 2 && (wcschr(cmd->argv[arg_idx + 2], L'.') != NULL)));
 
+    if (format) {
+        int specs = 0;
+        for (const wchar_t* fp = format; *fp; fp++) {
+            if (*fp == L'%') {
+                if (fp[1] == L'%') { fp++; continue; }
+                specs++;
+                fp++;
+                while (*fp && wcschr(L"-+ #0", *fp)) fp++;
+                while (*fp && iswdigit(*fp)) fp++;
+                if (*fp == L'.') { fp++; while (*fp && iswdigit(*fp)) fp++; }
+                if (*fp == L'l') fp++;
+                if (!*fp || !wcschr(L"diouxXfeEgGc", *fp) || specs > 1) {
+                    fwprintf(stderr, L"jot: invalid or unsafe format string\n");
+                    *code = 1;
+                    return true;
+                }
+            }
+        }
+    }
+
+    long range_l = (long)(end - begin + 1);
+    int range_i = (int)(end - begin + 1);
+    if (random_mode && (range_l <= 0 || range_i <= 0)) {
+        fwprintf(stderr, L"jot: invalid random range\n");
+        *code = 1;
+        return true;
+    }
+
     double cur = begin;
     for (long i = 0; i < reps; i++) {
         if (word) {
             wprintf(L"%ls", word);
         } else if (char_mode) {
-            wchar_t ch = random_mode ? (wchar_t)((rand() % (int)(end - begin + 1)) + (int)begin) : (wchar_t)(int)cur;
+            wchar_t ch = random_mode ? (wchar_t)((rand() % range_i) + (int)begin) : (wchar_t)(int)cur;
             putwchar(ch);
         } else if (format) {
             if (wcsstr(format, L"%f") || wcsstr(format, L"%g") || wcsstr(format, L"%e")) {
                 double val = random_mode ? (begin + ((double)rand() / (double)RAND_MAX) * (end - begin)) : cur;
                 wprintf(format, val);
             } else {
-                long val = random_mode ? (long)((rand() % (long)(end - begin + 1)) + (long)begin) : (long)cur;
+                long val = random_mode ? (long)((rand() % range_l) + (long)begin) : (long)cur;
                 wprintf(format, val);
             }
         } else if (is_float) {
@@ -919,7 +947,7 @@ bool Builtin_Jot(CommandAST* cmd, int* code) {
             if (precision >= 0) wprintf(L"%.*f", precision, val);
             else wprintf(L"%g", val);
         } else {
-            long val = random_mode ? (long)((rand() % (long)(end - begin + 1)) + (long)begin) : (long)cur;
+            long val = random_mode ? (long)((rand() % range_l) + (long)begin) : (long)cur;
             wprintf(L"%ld", val);
         }
 
