@@ -1696,6 +1696,34 @@ done
 wait $!
 ```
 
+### 6. Process-Isolated Subshells (`fork` & Background `&`)
+`ntksh` provides POSIX-style process-isolated subshell execution on Windows via **Logical State Forking (Spawn + Snapshot)**:
+- **Full State Inheritance**: Both the `fork` builtin and background `&` jobs spawn a clean native `ksh.exe` child process and stream a binary snapshot of the parent shell's state over an anonymous pipe—including unexported variables and `typeset` attributes, indexed and associative arrays, functions, aliases, compound types, directory stack, positional parameters, shell options, non-`EXIT` traps, and open `fdTable` descriptors (`3..9`).
+- **True OS Process Isolation**: The forked child executes with its own Windows PID (`$$`), working directory, variable scope, and file descriptors—mutations inside the child never affect the parent shell.
+
+```sh
+# Run a script or function in an isolated child process and wait for its exit status
+fork -c 'cd C:/Windows; my_func arg1'
+
+# Run a single command directly in a forked child process
+fork echo "isolated PID=$$"
+
+# Fork in the background (-b), set $!, and wait for completion
+fork -b -c 'my_func arg1; my_func arg2'
+pid=$!
+wait $pid
+
+# Standard & background jobs also inherit unexported vars, functions, arrays, and FDs
+my_func &
+wait $!
+```
+
+| Option | Description |
+| :--- | :--- |
+| `-b` | Run the forked child in the background, register it in `jobs`, and set `$!` |
+| `-c script` | Execute a single script string in the forked child |
+| `-h`, `--help` | Display usage summary for `fork` |
+
 ---
 
 ## 9. Module System & Custom Extensions

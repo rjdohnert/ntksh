@@ -584,10 +584,7 @@ bool Builtin_Builtin(IShell* shell, CommandAST* cmd, int* code) {
     CommandAST subCmd;
     memset(&subCmd, 0, sizeof(subCmd));
     subCmd.argc = cmd->argc - 1;
-    for (int i = 0; i < subCmd.argc && i < 255; i++) {
-        subCmd.argv[i] = cmd->argv[i + 1];
-    }
-    subCmd.argv[subCmd.argc] = NULL;
+    subCmd.argv = cmd->argv + 1;
     return TryExecBuiltin(shell, &subCmd, code);
 }
 

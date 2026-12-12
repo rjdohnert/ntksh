@@ -5,6 +5,7 @@
 #include <ksh/help.h>
 
 typedef struct TestParser {
+    IShell* shell;
     CommandAST* command;
     int argc;
     int position;
@@ -45,13 +46,25 @@ static bool TestExecutablePath(const wchar_t* path) {
     static const wchar_t* const extensions[] = {
         L".exe", L".com", L".bat", L".cmd"
     };
-    const wchar_t* extension = wcsrchr(path, L'.');
     DWORD attributes = GetFileAttributesW(path);
     if (attributes == INVALID_FILE_ATTRIBUTES ||
-        (attributes & FILE_ATTRIBUTE_DIRECTORY) || !extension)
+        (attributes & FILE_ATTRIBUTE_DIRECTORY))
         return false;
-    for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i)
-        if (_wcsicmp(extension, extensions[i]) == 0) return true;
+    const wchar_t* extension = wcsrchr(path, L'.');
+    if (extension) {
+        for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i)
+            if (_wcsicmp(extension, extensions[i]) == 0) return true;
+    }
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        unsigned char magic[2] = { 0, 0 };
+        DWORD nread = 0;
+        bool ok = ReadFile(h, magic, sizeof(magic), &nread, NULL) && nread == 2 &&
+            ((magic[0] == '#' && magic[1] == '!') || (magic[0] == 'M' && magic[1] == 'Z'));
+        CloseHandle(h);
+        if (ok) return true;
+    }
     return false;
 }
 
@@ -178,8 +191,34 @@ static bool TestParsePrimary(TestParser* parser) {
         const wchar_t* right = parser->command->argv[parser->position++];
         bool isExtended = (parser->command && parser->command->argv[0] &&
             wcscmp(parser->command->argv[0], L"[[") == 0);
-        if (wcscmp(op, L"=~") == 0)
-            return GrepRegexMatch(right, left, false, false, false, NULL, NULL);
+        if (wcscmp(op, L"=~") == 0) {
+            RegexMatch m;
+            bool matched = GrepRegexMatchGroups(right, left, &m);
+            if (matched && parser->shell && parser->shell->env) {
+                parser->shell->env->Unset(parser->shell->env, L".sh.match");
+                ShellArray* matchArr = Env_CreateArray(parser->shell->env, L".sh.match", false);
+                if (matchArr) {
+                    size_t leftLen = wcslen(left);
+                    for (int g = 0; g < REGEX_GROUPS; g++) {
+                        if (m.s[g] == REGEX_UNSET_POS || m.e[g] == REGEX_UNSET_POS ||
+                            m.e[g] < m.s[g] || m.e[g] > leftLen) {
+                            break;
+                        }
+                        size_t glen = m.e[g] - m.s[g];
+                        wchar_t* sub = (wchar_t*)malloc((glen + 1) * sizeof(wchar_t));
+                        if (sub) {
+                            memcpy(sub, left + m.s[g], glen * sizeof(wchar_t));
+                            sub[glen] = L'\0';
+                            wchar_t idxKey[16];
+                            swprintf_s(idxKey, _countof(idxKey), L"%d", g);
+                            Env_ArraySet(matchArr, idxKey, sub);
+                            free(sub);
+                        }
+                    }
+                }
+            }
+            return matched;
+        }
         if (wcscmp(op, L"=") == 0 || wcscmp(op, L"==") == 0) {
             return isExtended ? CasePatternMatch(right, left) : (wcscmp(left, right) == 0);
         }
@@ -238,8 +277,8 @@ static bool TestParseOr(TestParser* parser) {
 }
 
 /* POSIX test / [ / [[ evaluates shell expressions */
-bool Builtin_Test(CommandAST* cmd, int* code) {
-    TestParser parser = { cmd, cmd->argc, 1, false };
+bool Builtin_Test(IShell* shell, CommandAST* cmd, int* code) {
+    TestParser parser = { shell, cmd, cmd->argc, 1, false };
     if (wcscmp(cmd->argv[0], L"[") == 0) {
         if (parser.argc < 2 ||
             wcscmp(cmd->argv[parser.argc - 1], L"]") != 0) {

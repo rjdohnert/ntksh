@@ -1038,8 +1038,9 @@ bool Builtin_Xargs(IShell* shell, CommandAST* cmd, int* code) {
         for (size_t i = 0; i < count; i++) {
             CommandAST xcmd;
             memset(&xcmd, 0, sizeof(xcmd));
-            bool allocated[MAX_ARGS] = { false };
-            for (int a = 0; a < base_argc && xcmd.argc < MAX_ARGS - 1; a++) {
+            bool* allocated = (bool*)calloc((size_t)(base_argc > 0 ? base_argc : 1), sizeof(bool));
+            if (!allocated) { ret = 1; break; }
+            for (int a = 0; a < base_argc; a++) {
                 const wchar_t* orig = (cmd_start != -1) ? cmd->argv[cmd_start + a] : default_cmd;
                 const wchar_t* found = wcsstr(orig, replace_str);
                 if (found) {
@@ -1066,11 +1067,12 @@ bool Builtin_Xargs(IShell* shell, CommandAST* cmd, int* code) {
                         ret = 1;
                         repBuf[0] = L'\0';
                     }
-                    xcmd.argv[xcmd.argc] = SafeStrDup(repBuf);
-                    allocated[xcmd.argc] = true;
-                    xcmd.argc++;
+                    int idxSlot = xcmd.argc;
+                    if (CommandAST_PushArg(&xcmd, SafeStrDup(repBuf))) {
+                        allocated[idxSlot] = true;
+                    }
                 } else {
-                    xcmd.argv[xcmd.argc++] = (wchar_t*)orig;
+                    CommandAST_PushArg(&xcmd, (wchar_t*)orig);
                 }
             }
             if (verbose) {
@@ -1082,6 +1084,8 @@ bool Builtin_Xargs(IShell* shell, CommandAST* cmd, int* code) {
             for (int a = 0; a < xcmd.argc; a++) {
                 if (allocated[a]) free(xcmd.argv[a]);
             }
+            free(allocated);
+            if (xcmd.argv_owned) free(xcmd.argv);
         }
     } else {
         int batch_size = (max_args > 0) ? max_args : (int)count;
@@ -1091,18 +1095,13 @@ bool Builtin_Xargs(IShell* shell, CommandAST* cmd, int* code) {
         while (idx < count || (count == 0 && !no_empty)) {
             CommandAST xcmd;
             memset(&xcmd, 0, sizeof(xcmd));
-            for (int a = 0; a < base_argc && xcmd.argc < MAX_ARGS - 1; a++) {
-                xcmd.argv[xcmd.argc++] = (cmd_start != -1) ? cmd->argv[cmd_start + a] : default_cmd;
+            for (int a = 0; a < base_argc; a++) {
+                CommandAST_PushArg(&xcmd, (cmd_start != -1) ? cmd->argv[cmd_start + a] : default_cmd);
             }
             int added = 0;
-            while (idx < count && added < batch_size && xcmd.argc < MAX_ARGS - 1) {
-                xcmd.argv[xcmd.argc++] = items[idx++];
+            while (idx < count && added < batch_size) {
+                if (!CommandAST_PushArg(&xcmd, items[idx++])) break;
                 added++;
-            }
-            if (added == 0 && idx < count) {
-                fwprintf(stderr, L"xargs: argument list too long\n");
-                ret = 1;
-                break;
             }
             if (verbose) {
                 wchar_t* cl = BuildWin32CommandLine(xcmd.argv, xcmd.argc);
@@ -1110,6 +1109,7 @@ bool Builtin_Xargs(IShell* shell, CommandAST* cmd, int* code) {
             }
             int st = shell->executor->Execute(shell->executor, &xcmd);
             if (st != 0) ret = st;
+            if (xcmd.argv_owned) free(xcmd.argv);
             if (count == 0) break;
         }
     }

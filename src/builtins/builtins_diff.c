@@ -626,15 +626,37 @@ static void DiffPrintSideBySide(const DiffEdit* edits, size_t nedits, int term_w
 }
 
 /* Compares two files and returns 0 if identical, 1 if differ, 2 on error */
+static FILE* DiffOpenRead(const wchar_t* path) {
+    if (Ksh_IsVirtualPath(path)) {
+        return Ksh_OpenVirtualStream(path, L"r");
+    }
+    if (_wcsnicmp(path, L"\\\\.\\pipe\\", 9) == 0) {
+        HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
+            if (WaitNamedPipeW(path, 2000)) {
+                h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            }
+        }
+        if (h == INVALID_HANDLE_VALUE) return NULL;
+        int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_TEXT);
+        if (fd < 0) { CloseHandle(h); return NULL; }
+        FILE* fp = _fdopen(fd, "r");
+        if (!fp) _close(fd);
+        return fp;
+    }
+    FILE* fp = _wfsopen(path, L"rt, ccs=UTF-8", _SH_DENYNO);
+    if (!fp) fp = _wfsopen(path, L"r", _SH_DENYNO);
+    return fp;
+}
+
 static int DiffTwoFiles(const wchar_t* file1, const wchar_t* file2, const DiffOpts* opts) {
     bool is_stdin1 = wcscmp(file1, L"-") == 0;
     bool is_stdin2 = wcscmp(file2, L"-") == 0;
 
-    FILE* fp1 = is_stdin1 ? stdin : _wfsopen(file1, L"rt, ccs=UTF-8", _SH_DENYNO);
-    if (!fp1 && !is_stdin1) fp1 = _wfsopen(file1, L"r", _SH_DENYNO);
-
-    FILE* fp2 = is_stdin2 ? stdin : _wfsopen(file2, L"rt, ccs=UTF-8", _SH_DENYNO);
-    if (!fp2 && !is_stdin2) fp2 = _wfsopen(file2, L"r", _SH_DENYNO);
+    FILE* fp1 = is_stdin1 ? stdin : DiffOpenRead(file1);
+    FILE* fp2 = is_stdin2 ? stdin : DiffOpenRead(file2);
 
     if ((!fp1 || !fp2) && !opts->new_file) {
         if (!fp1) fwprintf(stderr, L"diff: %ls: No such file or directory\n", file1);
@@ -954,8 +976,8 @@ bool Builtin_Diff(CommandAST* cmd, int* code) {
         return true;
     }
 
-    DWORD a1 = (wcscmp(file1, L"-") == 0) ? 0 : GetFileAttributesW(file1);
-    DWORD a2 = (wcscmp(file2, L"-") == 0) ? 0 : GetFileAttributesW(file2);
+    DWORD a1 = (wcscmp(file1, L"-") == 0 || _wcsnicmp(file1, L"\\\\.\\pipe\\", 9) == 0 || Ksh_IsVirtualPath(file1)) ? 0 : GetFileAttributesW(file1);
+    DWORD a2 = (wcscmp(file2, L"-") == 0 || _wcsnicmp(file2, L"\\\\.\\pipe\\", 9) == 0 || Ksh_IsVirtualPath(file2)) ? 0 : GetFileAttributesW(file2);
 
     bool is_dir1 = (a1 != INVALID_FILE_ATTRIBUTES) && (a1 & FILE_ATTRIBUTE_DIRECTORY);
     bool is_dir2 = (a2 != INVALID_FILE_ATTRIBUTES) && (a2 & FILE_ATTRIBUTE_DIRECTORY);

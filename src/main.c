@@ -172,6 +172,16 @@ int wmain(int argc, wchar_t* argv[]) {
         return 1;
     }
     Shell_InstallSignalHandler();
+
+    /* Internal: child shell spawned by Shell_ForkSpawn with serialized IShell state. */
+    if (argc >= 3 && wcscmp(argv[1], L"--fork-pipe") == 0) {
+        int forkStatus = Shell_RunForkChild(shell, argv[2]);
+        fflush(stdout);
+        fflush(stderr);
+        shell->Destroy(shell);
+        return forkStatus;
+    }
+
     Shell_LoadKshIni(shell);
 
     if (argc == 2 && wcscmp(argv[1], L"--self-test") == 0) {

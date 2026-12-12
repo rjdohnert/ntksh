@@ -115,8 +115,7 @@ void Shell_UpdateJobsNotify(IShell* shell) {
             if (waitRes == WAIT_OBJECT_0) {
                 DWORD ec = 0;
                 GetExitCodeProcess(g_jobs[i].hProcess, &ec);
-                if (ec == 0xC000014B || ec == 109) ec = 141; /* STATUS_PIPE_BROKEN / ERROR_BROKEN_PIPE -> SIGPIPE */
-                g_jobs[i].exit_code = (int)ec;
+                g_jobs[i].exit_code = Ksh_MapWin32ExitCode(ec);
                 g_jobs[i].running = false;
                 Job_ReleaseHandles(&g_jobs[i]);
                 if (shell && (shell->notify || shell->interactive)) {
@@ -272,8 +271,7 @@ static void CALLBACK JobWaitCallback(PVOID lpParameter, BOOLEAN TimerOrWaitFired
     if (slot >= 0 && slot < g_job_count && g_jobs[slot].running && g_jobs[slot].hProcess) {
         DWORD ec = 0;
         GetExitCodeProcess(g_jobs[slot].hProcess, &ec);
-        if (ec == 0xC000014B || ec == 109) ec = 141; /* SIGPIPE */
-        g_jobs[slot].exit_code = (int)ec;
+        g_jobs[slot].exit_code = Ksh_MapWin32ExitCode(ec);
         g_jobs[slot].running = false;
         if (g_jobs[slot].hWaitHandle) {
             UnregisterWait(g_jobs[slot].hWaitHandle);
@@ -407,7 +405,7 @@ bool Builtin_Fg(IShell* shell, CommandAST* cmd, int* code) {
         WaitForSingleObject(job->hProcess, INFINITE);
         DWORD ec = 0;
         GetExitCodeProcess(job->hProcess, &ec);
-        job->exit_code = (int)ec;
+        job->exit_code = Ksh_MapWin32ExitCode(ec);
         job->running = false;
         Job_ReleaseHandles(job);
     }
@@ -444,7 +442,7 @@ bool Builtin_Wait(IShell* shell, CommandAST* cmd, int* code) {
                 int slot = jobMap[waitRes - WAIT_OBJECT_0];
                 DWORD ec = 0;
                 GetExitCodeProcess(g_jobs[slot].hProcess, &ec);
-                g_jobs[slot].exit_code = (int)ec;
+                g_jobs[slot].exit_code = Ksh_MapWin32ExitCode(ec);
                 g_jobs[slot].running = false;
                 Job_ReleaseHandles(&g_jobs[slot]);
                 if (opt_p_var && shell) {
@@ -466,9 +464,9 @@ bool Builtin_Wait(IShell* shell, CommandAST* cmd, int* code) {
                 WaitForSingleObject(g_jobs[i].hProcess, INFINITE);
                 DWORD ec = 0;
                 GetExitCodeProcess(g_jobs[i].hProcess, &ec);
-                g_jobs[i].exit_code = (int)ec;
+                g_jobs[i].exit_code = Ksh_MapWin32ExitCode(ec);
                 g_jobs[i].running = false;
-                lastCode = (int)ec;
+                lastCode = g_jobs[i].exit_code;
                 Job_ReleaseHandles(&g_jobs[i]);
             }
         }
@@ -489,9 +487,9 @@ bool Builtin_Wait(IShell* shell, CommandAST* cmd, int* code) {
             WaitForSingleObject(j->hProcess, INFINITE);
             DWORD ec = 0;
             GetExitCodeProcess(j->hProcess, &ec);
-            j->exit_code = (int)ec;
+            j->exit_code = Ksh_MapWin32ExitCode(ec);
             j->running = false;
-            lastCode = (int)ec;
+            lastCode = j->exit_code;
             Job_ReleaseHandles(j);
         } else if (j) {
             lastCode = j->exit_code;
@@ -502,7 +500,7 @@ bool Builtin_Wait(IShell* shell, CommandAST* cmd, int* code) {
                 WaitForSingleObject(hp, INFINITE);
                 DWORD ec = 0;
                 GetExitCodeProcess(hp, &ec);
-                lastCode = (int)ec;
+                lastCode = Ksh_MapWin32ExitCode(ec);
                 CloseHandle(hp);
             } else {
                 lastCode = 127;
@@ -677,6 +675,24 @@ bool Builtin_Kill(CommandAST* cmd, int* code) {
             fwprintf(stderr, L"ksh: kill: (%ls) - No such process\n", a);
             overall = 1;
             continue;
+        }
+        if (sig == 2) {
+            if (GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)) {
+                HANDLE hWait = OpenProcess(SYNCHRONIZE, FALSE, pid);
+                if (hWait) {
+                    DWORD wres = WaitForSingleObject(hWait, 150);
+                    CloseHandle(hWait);
+                    if (wres == WAIT_OBJECT_0) {
+                        if (job) {
+                            job->running = false;
+                            job->stopped = false;
+                            job->exit_code = 128 + sig;
+                            Job_ReleaseHandles(job);
+                        }
+                        continue;
+                    }
+                }
+            }
         }
         TerminateProcessTree(pid, 128 + sig);
         if (job) {
@@ -945,6 +961,47 @@ void Shell_FreeTraps(void) {
     }
     g_traps = NULL;
     InterlockedExchange(&g_trapped_signals, 0);
+}
+
+void* Shell_PushSubshellTraps(void) {
+    ShellTrap* saved = g_traps;
+    ShellTrap* cloned = NULL;
+    for (ShellTrap* t = saved; t; t = t->next) {
+        if (_wcsicmp(t->sig, L"EXIT") == 0 || wcscmp(t->sig, L"0") == 0) continue;
+        ShellTrap* copy = (ShellTrap*)calloc(1, sizeof(ShellTrap));
+        if (!copy) break;
+        wcsncpy_s(copy->sig, _countof(copy->sig), t->sig, _TRUNCATE);
+        if (t->action) copy->action = SafeStrDup(t->action);
+        copy->next = cloned;
+        cloned = copy;
+    }
+    g_traps = cloned;
+    Trap_UpdateMask();
+    return saved;
+}
+
+void Shell_PopSubshellTraps(void* saved) {
+    Shell_FreeTraps();
+    g_traps = (ShellTrap*)saved;
+    Trap_UpdateMask();
+}
+
+void Shell_SetTrapAction(const wchar_t* sig, const wchar_t* action) {
+    if (!sig || !*sig) return;
+    ShellTrap* found = NULL;
+    for (ShellTrap* t = g_traps; t; t = t->next) {
+        if (_wcsicmp(t->sig, sig) == 0) { found = t; break; }
+    }
+    if (!found) {
+        found = (ShellTrap*)calloc(1, sizeof(ShellTrap));
+        if (!found) return;
+        wcsncpy_s(found->sig, _countof(found->sig), sig, _TRUNCATE);
+        found->next = g_traps;
+        g_traps = found;
+    }
+    free(found->action);
+    found->action = action ? SafeStrDup(action) : NULL;
+    Trap_UpdateMask();
 }
 
 bool Builtin_Break(IShell* shell, CommandAST* cmd, int* code) {

@@ -233,6 +233,7 @@ bool Shell_AddLocal(IShell* shell, const wchar_t* name,
     }
     entry->next = shell->env->head;
     shell->env->head = entry;
+    Env_HashInsertVar(shell->env, entry);
     binding->entry = entry;
     binding->next = scope->bindings;
     scope->bindings = binding;
@@ -247,6 +248,7 @@ static void Shell_PopLocalScope(IShell* shell, LocalScope* scope) {
         if (*link) {
             EnvEntry* entry = *link;
             *link = entry->next;
+            Env_HashRemoveVar(shell->env, entry);
             EnvEntry* outer = Env_FindEntry(shell->env, entry->key);
             (void)SetEnvironmentVariableW(entry->key,
                 outer ? outer->value : NULL);
@@ -276,6 +278,7 @@ bool Shell_SetFunction(IShell* shell, const wchar_t* name,
     }
     function->name = SafeStrDup(name);
     function->body = replacement;
+    function->isKshStyle = true;
     if (!function->name) {
         free(function->body);
         free(function);
@@ -302,8 +305,8 @@ bool Shell_UnsetFunction(IShell* shell, const wchar_t* name) {
     return false;
 }
 
-static bool Shell_ParseFunctionHeader(const wchar_t* line, wchar_t* name,
-    size_t nameCapacity, size_t* bodyStart) {
+static bool Shell_ParseFunctionHeaderEx(const wchar_t* line, wchar_t* name,
+    size_t nameCapacity, size_t* bodyStart, bool* outIsKshStyle) {
     const wchar_t* p = line;
     while (iswspace(*p)) p++;
     bool keyword = false;
@@ -312,6 +315,7 @@ static bool Shell_ParseFunctionHeader(const wchar_t* line, wchar_t* name,
         while (iswspace(*p)) p++;
         keyword = true;
     }
+    if (outIsKshStyle) *outIsKshStyle = keyword;
     const wchar_t* nameStart = p;
     if (!(iswalpha(*p) || *p == L'_')) return false;
     p++;
@@ -651,6 +655,8 @@ int Shell_InvokeFunction(IShell* shell, CommandAST* cmd) {
     LocalScope scope = { 0 };
     scope.parent = shell->localScope;
     shell->localScope = &scope;
+    bool previousIsKshStyle = shell->currentFunctionIsKshStyle;
+    shell->currentFunctionIsKshStyle = function->isKshStyle;
     shell->returnRequested = false;
     shell->functionDepth++;
     const wchar_t* line = function->body;
@@ -673,6 +679,7 @@ int Shell_InvokeFunction(IShell* shell, CommandAST* cmd) {
     }
     if (shell->returnRequested) status = shell->returnStatus;
     shell->functionDepth--;
+    shell->currentFunctionIsKshStyle = previousIsKshStyle;
     Shell_PopLocalScope(shell, &scope);
     shell->localScope = scope.parent;
     shell->returnRequested = previousReturn;
@@ -1331,7 +1338,8 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
 
     wchar_t fnName[128];
     size_t bodyStart = 0;
-    if (Shell_ParseFunctionHeader(p, fnName, _countof(fnName), &bodyStart)) {
+    bool isKshFunc = false;
+    if (Shell_ParseFunctionHeaderEx(p, fnName, _countof(fnName), &bodyStart, &isKshFunc)) {
         const wchar_t* bp = p + bodyStart;
         int depth = 1;
         wchar_t q = L'\0';
@@ -1357,6 +1365,8 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
             fBody[bLen] = L'\0';
             TrimTrailingSemicolonAndSpace(fBody);
             Shell_SetFunction(self, fnName, fBody);
+            ShellFunction* defined = Shell_FindFunction(self, fnName);
+            if (defined) defined->isKshStyle = isKshFunc;
             *status = 0;
             return true;
         }
@@ -1404,16 +1414,69 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
             IShell* subshell = CreateShell();
             if (subshell) {
                 subshell->isSubshell = true;
+                subshell->subshellDepth = self->subshellDepth + 1;
+                subshell->errexit = self->errexit;
+                subshell->env->nounset = self->env->nounset;
+                subshell->xtrace = self->xtrace;
+                subshell->verbose = self->verbose;
+                subshell->noglob = self->noglob;
+                subshell->allexport = self->allexport;
+                subshell->noclobber = self->noclobber;
+                subshell->pipefail = self->pipefail;
+                subshell->noexec = self->noexec;
+                subshell->notify = self->notify;
+                subshell->monitor = self->monitor;
+                subshell->hashall = self->hashall;
                 subshell->posix = self->posix;
+                subshell->editMode = self->editMode;
+                subshell->fileMask = self->fileMask;
+                for (int fd = 3; fd < KSH_FD_COUNT; ++fd) {
+                    if (self->fdTable[fd]) {
+                        HANDLE hDup = NULL;
+                        if (DuplicateHandle(GetCurrentProcess(), self->fdTable[fd],
+                                GetCurrentProcess(), &hDup, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+                            subshell->fdTable[fd] = hDup;
+                        }
+                    }
+                }
                 Env_SetPositional(subshell->env,
                     self->env->positional[0],
                     self->env->positionalCount,
                     self->env->positionalCount > 0 ? &self->env->positional[1] : NULL);
+                subshell->env->skipWin32EnvSync = true;
                 for (EnvEntry* e = self->env->head; e; e = e->next) {
                     subshell->env->Set(subshell->env, e->key, e->value);
+                    EnvEntry* se = Env_FindEntry(subshell->env, e->key);
+                    if (se) {
+                        se->dirty = false;
+                        se->readonly = e->readonly;
+                        se->integer = e->integer;
+                        se->is_float = e->is_float;
+                        se->is_hex_float = e->is_hex_float;
+                        se->is_binary = e->is_binary;
+                        se->float_exponential = e->float_exponential;
+                        se->float_precision = e->float_precision;
+                        se->lowercase = e->lowercase;
+                        se->uppercase = e->uppercase;
+                        se->is_nameref = e->is_nameref;
+                        se->alignment = e->alignment;
+                        se->integerBase = e->integerBase;
+                        se->width = e->width;
+                    }
+                }
+                subshell->env->skipWin32EnvSync = false;
+                for (ShellArray* arr = self->env->arrays; arr; arr = arr->next) {
+                    ShellArray* sarr = Env_CreateArray(subshell->env, arr->name, arr->associative);
+                    if (sarr) {
+                        for (ArrayElement* el = arr->elements; el; el = el->next) {
+                            Env_ArraySet(sarr, el->key, el->value);
+                        }
+                    }
                 }
                 for (ShellFunction* fn = self->functions; fn; fn = fn->next) {
                     Shell_SetFunction(subshell, fn->name, fn->body ? fn->body : L"");
+                    ShellFunction* subFn = Shell_FindFunction(subshell, fn->name);
+                    if (subFn) subFn->isKshStyle = fn->isKshStyle;
                 }
                 for (ShellAlias* al = self->aliases; al; al = al->next) {
                     Shell_SetAlias(subshell, al->name, al->value);
@@ -1440,15 +1503,18 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
                         }
                     }
                 }
+                void* savedTraps = Shell_PushSubshellTraps();
                 subshell->last_status = self->last_status;
                 *status = subshell->ExecuteLine(subshell, subCmd);
                 self->last_status = *status;
                 self->env->lastStatus = *status;
                 for (EnvEntry* e = subshell->env->head; e; e = e->next) {
+                    if (!e->dirty) continue;
                     const wchar_t* orig = self->env->Get(self->env, e->key);
                     SetEnvironmentVariableW(e->key, orig);
                 }
                 subshell->Destroy(subshell);
+                Shell_PopSubshellTraps(savedTraps);
                 g_active_shell = savedActive;
                 if (savedActive) Module_Init(savedActive);
             }
@@ -1518,6 +1584,7 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
         wcsncpy_s(clauses, _countof(clauses), afterIn, esacPos);
 
         *status = 0;
+        bool forceExec = false;
         const wchar_t* cp = clauses;
         while (*cp && self->running) {
             while (*cp && (iswspace(*cp) || *cp == L';')) cp++;
@@ -1545,8 +1612,20 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
             TrimTrailingSemicolonAndSpace(patBuf);
 
             const wchar_t* bodyStart = cp;
+            enum { CASE_TERM_BREAK, CASE_TERM_FALL, CASE_TERM_CONT } term = CASE_TERM_BREAK;
             while (*cp) {
-                if (*cp == L';' && *(cp + 1) == L';') break;
+                if (cp[0] == L';' && cp[1] == L';' && cp[2] == L'&') {
+                    term = CASE_TERM_CONT;
+                    break;
+                }
+                if (cp[0] == L';' && cp[1] == L';') {
+                    term = CASE_TERM_BREAK;
+                    break;
+                }
+                if (cp[0] == L';' && cp[1] == L'&') {
+                    term = CASE_TERM_FALL;
+                    break;
+                }
                 cp++;
             }
             size_t bodyLen = (size_t)(cp - bodyStart);
@@ -1554,43 +1633,47 @@ static bool TryExecuteCompound(IShell* self, const wchar_t* line, int* status) {
             if (bodyLen >= _countof(bodyBuf)) break;
             wcsncpy_s(bodyBuf, _countof(bodyBuf), bodyStart, bodyLen);
             TrimTrailingSemicolonAndSpace(bodyBuf);
-            if (*cp == L';' && *(cp + 1) == L';') cp += 2;
+            if (cp[0] == L';' && cp[1] == L';' && cp[2] == L'&') cp += 3;
+            else if (cp[0] == L';' && (cp[1] == L';' || cp[1] == L'&')) cp += 2;
 
             bool matchedPattern = false;
-            const wchar_t* pCur = patBuf;
-            while (*pCur) {
-                while (*pCur && iswspace(*pCur)) pCur++;
-                if (!*pCur) break;
-                const wchar_t* altStart = pCur;
-                int pDepth = 0;
+            if (!forceExec) {
+                const wchar_t* pCur = patBuf;
                 while (*pCur) {
-                    if (*pCur == L'(') pDepth++;
-                    else if (*pCur == L')' && pDepth > 0) pDepth--;
-                    else if (*pCur == L'|' && pDepth == 0) break;
-                    pCur++;
-                }
-                size_t tlen = (size_t)(pCur - altStart);
-                wchar_t token[MAX_LINE_LEN];
-                if (tlen < MAX_LINE_LEN) {
-                    wcsncpy_s(token, MAX_LINE_LEN, altStart, tlen);
-                    while (tlen > 0 && iswspace(token[tlen - 1])) token[--tlen] = L'\0';
-                    wchar_t* tPtr = token;
-                    if (tlen >= 2 && ((tPtr[0] == L'"' && tPtr[tlen - 1] == L'"') ||
-                                      (tPtr[0] == L'\'' && tPtr[tlen - 1] == L'\''))) {
-                        tPtr[tlen - 1] = L'\0';
-                        tPtr++;
+                    while (*pCur && iswspace(*pCur)) pCur++;
+                    if (!*pCur) break;
+                    const wchar_t* altStart = pCur;
+                    int pDepth = 0;
+                    while (*pCur) {
+                        if (*pCur == L'(') pDepth++;
+                        else if (*pCur == L')' && pDepth > 0) pDepth--;
+                        else if (*pCur == L'|' && pDepth == 0) break;
+                        pCur++;
                     }
-                    if (CasePatternMatch(tPtr, evalWord)) {
-                        matchedPattern = true;
-                        break;
+                    size_t tlen = (size_t)(pCur - altStart);
+                    wchar_t token[MAX_LINE_LEN];
+                    if (tlen < MAX_LINE_LEN) {
+                        wcsncpy_s(token, MAX_LINE_LEN, altStart, tlen);
+                        while (tlen > 0 && iswspace(token[tlen - 1])) token[--tlen] = L'\0';
+                        wchar_t* tPtr = token;
+                        if (tlen >= 2 && ((tPtr[0] == L'"' && tPtr[tlen - 1] == L'"') ||
+                                          (tPtr[0] == L'\'' && tPtr[tlen - 1] == L'\''))) {
+                            tPtr[tlen - 1] = L'\0';
+                            tPtr++;
+                        }
+                        if (CasePatternMatch(tPtr, evalWord)) {
+                            matchedPattern = true;
+                            break;
+                        }
                     }
+                    if (*pCur == L'|') pCur++;
                 }
-                if (*pCur == L'|') pCur++;
             }
 
-            if (matchedPattern) {
+            if (forceExec || matchedPattern) {
                 *status = self->ExecuteLine(self, bodyBuf);
-                break;
+                if (term == CASE_TERM_BREAK) break;
+                forceExec = (term == CASE_TERM_FALL);
             }
         }
 
@@ -2120,18 +2203,117 @@ static int ExecuteLineSegment(IShell* self, const wchar_t* line,
     return status;
 }
 
+static volatile LONG s_procSubstSeq = 0;
+
+static DWORD WINAPI ProcSubstWorkerThread(LPVOID param) {
+    ProcessSubstEntry* e = (ProcessSubstEntry*)param;
+    if (!e || !e->hPipe || e->hPipe == INVALID_HANDLE_VALUE) return 0;
+
+    BOOL connected = ConnectNamedPipe(e->hPipe, NULL);
+    if (!connected && GetLastError() != ERROR_PIPE_CONNECTED) {
+        CloseHandle(e->hPipe);
+        e->hPipe = NULL;
+        return 0;
+    }
+
+    wchar_t exePath[KSH_PATH_MAX];
+    DWORD exeLen = GetModuleFileNameW(NULL, exePath, (DWORD)_countof(exePath));
+    if (exeLen > 0 && exeLen < _countof(exePath) && e->cmd) {
+        wchar_t* childArgv[4] = { exePath, L"-c", e->cmd, NULL };
+        wchar_t* cmdline = BuildWin32CommandLine(childArgv, 3);
+        if (cmdline) {
+            STARTUPINFOW si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof(si));
+            memset(&pi, 0, sizeof(pi));
+            si.cb = sizeof(si);
+            si.dwFlags = STARTF_USESTDHANDLES;
+            HANDLE hStdIn = GetStdHandle(STD_INPUT_HANDLE);
+            HANDLE hStdOut = GetStdHandle(STD_OUTPUT_HANDLE);
+            HANDLE hStdErr = GetStdHandle(STD_ERROR_HANDLE);
+            si.hStdInput = e->isOutput ? e->hPipe : hStdIn;
+            si.hStdOutput = e->isOutput ? hStdOut : e->hPipe;
+            si.hStdError = hStdErr;
+
+            BOOL ok = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+            free(cmdline);
+            CloseHandle(e->hPipe);
+            e->hPipe = NULL;
+            if (ok) {
+                WaitForSingleObject(pi.hProcess, INFINITE);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
+            return 0;
+        }
+    }
+    CloseHandle(e->hPipe);
+    e->hPipe = NULL;
+    return 0;
+}
+
+bool Shell_StartProcSubstPipe(IShell* shell, const wchar_t* cmdStr, bool isOutput, ProcessSubstEntry* entry) {
+    (void)shell;
+    if (!cmdStr || !entry) return false;
+    LONG seq = InterlockedIncrement(&s_procSubstSeq);
+    if (swprintf_s(entry->pipePath, _countof(entry->pipePath),
+            L"\\\\.\\pipe\\ntksh_ps_%lu_%ld", GetCurrentProcessId(), seq) < 0)
+        return false;
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    DWORD openMode = isOutput ? PIPE_ACCESS_INBOUND : PIPE_ACCESS_OUTBOUND;
+    HANDLE hPipe = CreateNamedPipeW(
+        entry->pipePath,
+        openMode,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+        1,
+        65536,
+        65536,
+        0,
+        &sa);
+    if (hPipe == INVALID_HANDLE_VALUE) return false;
+
+    entry->cmd = SafeStrDup(cmdStr);
+    if (!entry->cmd) {
+        CloseHandle(hPipe);
+        return false;
+    }
+    entry->isOutput = isOutput;
+    entry->hPipe = hPipe;
+    entry->hThread = CreateThread(NULL, 0, ProcSubstWorkerThread, entry, 0, NULL);
+    if (!entry->hThread) {
+        CloseHandle(hPipe);
+        entry->hPipe = NULL;
+        free(entry->cmd);
+        entry->cmd = NULL;
+        return false;
+    }
+    return true;
+}
+
 void Shell_ProcessProcSubstCleanup(IShell* shell) {
     if (!shell || !shell->env) return;
     ProcessSubstEntry* curr = shell->env->pendingProcSubst;
     shell->env->pendingProcSubst = NULL;
     while (curr) {
         ProcessSubstEntry* next = curr->next;
-        if (curr->isOutput && curr->cmd[0]) {
-            wchar_t runCmd[MAX_LINE_LEN * 2];
-            swprintf_s(runCmd, _countof(runCmd), L"{ %ls; } < \"%ls\"", curr->cmd, curr->tempPath);
-            shell->ExecuteLine(shell, runCmd);
+        if (curr->hThread) {
+            if (WaitForSingleObject(curr->hThread, 50) == WAIT_TIMEOUT) {
+                CancelSynchronousIo(curr->hThread);
+                WaitForSingleObject(curr->hThread, 5000);
+            }
+            CloseHandle(curr->hThread);
+            curr->hThread = NULL;
         }
-        DeleteFileW(curr->tempPath);
+        if (curr->hPipe && curr->hPipe != INVALID_HANDLE_VALUE) {
+            CloseHandle(curr->hPipe);
+            curr->hPipe = NULL;
+        }
+        free(curr->cmd);
         free(curr);
         curr = next;
     }
@@ -2232,8 +2414,599 @@ static void Shell_StartCoprocess(IShell* self, const wchar_t* cmdStr) {
     free(cmdline);
 }
 
-/* Runs a bare-& segment in a child copy of this shell so builtins and
-   redirections work, and registers it as a job so $! is set. */
+/* ========================================================================= */
+/*          Logical State Forking (Spawn + Snapshot over Pipe)               */
+/* ========================================================================= */
+
+#define KSH_FORK_MAGIC   0x4B534846u /* "KSHF" */
+#define KSH_FORK_VERSION 1u
+
+typedef struct ForkSnapshotHeader {
+    uint32_t magic;
+    uint32_t version;
+    int subshellDepth;
+    int getoptsOffset;
+    int getoptsLastOptind;
+    bool errexit;
+    bool nounset;
+    bool xtrace;
+    bool verbose;
+    bool noglob;
+    bool allexport;
+    bool noclobber;
+    bool pipefail;
+    bool noexec;
+    bool notify;
+    bool monitor;
+    bool hashall;
+    bool posix;
+    int editMode;
+    unsigned int fileMask;
+    ShellLimit limits[SHELL_LIMIT_COUNT];
+    uint64_t fds[KSH_FD_COUNT];
+} ForkSnapshotHeader;
+
+typedef struct ForkEnvFlags {
+    bool readonly;
+    bool integer;
+    bool is_float;
+    bool is_hex_float;
+    bool is_binary;
+    bool float_exponential;
+    unsigned int float_precision;
+    bool lowercase;
+    bool uppercase;
+    bool is_nameref;
+    wchar_t alignment;
+    unsigned int integerBase;
+    unsigned int width;
+} ForkEnvFlags;
+
+static bool ForkPipeWriteAll(HANDLE hPipe, const void* buf, size_t len) {
+    const BYTE* p = (const BYTE*)buf;
+    size_t remaining = len;
+    while (remaining > 0) {
+        DWORD chunk = (remaining > 0x40000000u) ? 0x40000000u : (DWORD)remaining;
+        DWORD written = 0;
+        if (!WriteFile(hPipe, p, chunk, &written, NULL) || written == 0) {
+            return false;
+        }
+        p += written;
+        remaining -= written;
+    }
+    return true;
+}
+
+static bool ForkPipeReadAll(HANDLE hPipe, void* buf, size_t len) {
+    BYTE* p = (BYTE*)buf;
+    size_t remaining = len;
+    while (remaining > 0) {
+        DWORD chunk = (remaining > 0x40000000u) ? 0x40000000u : (DWORD)remaining;
+        DWORD nread = 0;
+        if (!ReadFile(hPipe, p, chunk, &nread, NULL) || nread == 0) {
+            return false;
+        }
+        p += nread;
+        remaining -= nread;
+    }
+    return true;
+}
+
+static bool ForkWriteWStr(HANDLE hPipe, const wchar_t* s) {
+    if (!s) {
+        uint32_t nullMarker = UINT32_MAX;
+        return ForkPipeWriteAll(hPipe, &nullMarker, sizeof(nullMarker));
+    }
+    size_t slen = wcslen(s);
+    if (slen >= UINT32_MAX) return false;
+    uint32_t len32 = (uint32_t)slen;
+    if (!ForkPipeWriteAll(hPipe, &len32, sizeof(len32))) return false;
+    if (len32 > 0 && !ForkPipeWriteAll(hPipe, s, (size_t)len32 * sizeof(wchar_t))) return false;
+    return true;
+}
+
+static bool ForkReadWStr(HANDLE hPipe, wchar_t** out) {
+    *out = NULL;
+    uint32_t len32 = 0;
+    if (!ForkPipeReadAll(hPipe, &len32, sizeof(len32))) return false;
+    if (len32 == UINT32_MAX) return true;
+    if (len32 > 16u * 1024u * 1024u) return false;
+    wchar_t* buf = (wchar_t*)malloc(((size_t)len32 + 1) * sizeof(wchar_t));
+    if (!buf) return false;
+    if (len32 > 0 && !ForkPipeReadAll(hPipe, buf, (size_t)len32 * sizeof(wchar_t))) {
+        free(buf);
+        return false;
+    }
+    buf[len32] = L'\0';
+    *out = buf;
+    return true;
+}
+
+static bool ForkWriteShellSnapshot(HANDLE hPipe, IShell* parent, const uint64_t fds[KSH_FD_COUNT], const wchar_t* command) {
+    ForkSnapshotHeader hdr;
+    ZeroMemory(&hdr, sizeof(hdr));
+    hdr.magic = KSH_FORK_MAGIC;
+    hdr.version = KSH_FORK_VERSION;
+    hdr.subshellDepth = parent->subshellDepth + 1;
+    hdr.getoptsOffset = parent->getoptsOffset;
+    hdr.getoptsLastOptind = parent->getoptsLastOptind;
+    hdr.errexit = parent->errexit;
+    hdr.nounset = parent->env->nounset;
+    hdr.xtrace = parent->xtrace;
+    hdr.verbose = parent->verbose;
+    hdr.noglob = parent->noglob;
+    hdr.allexport = parent->allexport;
+    hdr.noclobber = parent->noclobber;
+    hdr.pipefail = parent->pipefail;
+    hdr.noexec = parent->noexec;
+    hdr.notify = parent->notify;
+    hdr.monitor = parent->monitor;
+    hdr.hashall = parent->hashall;
+    hdr.posix = parent->posix;
+    hdr.editMode = parent->editMode;
+    hdr.fileMask = parent->fileMask;
+    memcpy(hdr.limits, parent->limits, sizeof(hdr.limits));
+    memcpy(hdr.fds, fds, sizeof(hdr.fds));
+    if (!ForkPipeWriteAll(hPipe, &hdr, sizeof(hdr))) return false;
+
+    wchar_t cwd[KSH_PATH_MAX] = {0};
+    DWORD cwdLen = GetCurrentDirectoryW((DWORD)_countof(cwd), cwd);
+    if (!ForkWriteWStr(hPipe, (cwdLen > 0 && cwdLen < _countof(cwd)) ? cwd : NULL)) return false;
+
+    uint32_t dirCount = 0;
+    for (DirectoryStackEntry* d = parent->directoryStack; d; d = d->next) dirCount++;
+    if (!ForkPipeWriteAll(hPipe, &dirCount, sizeof(dirCount))) return false;
+    for (DirectoryStackEntry* d = parent->directoryStack; d; d = d->next) {
+        if (!ForkWriteWStr(hPipe, d->path)) return false;
+        if (!ForkWriteWStr(hPipe, d->mappedDrive)) return false;
+    }
+
+    uint32_t posCount = (uint32_t)(parent->env->positionalCount > 1 ? parent->env->positionalCount - 1 : 0);
+    const wchar_t* posZero = (parent->env->positionalCount > 0 && parent->env->positional[0])
+        ? parent->env->positional[0] : L"ksh";
+    if (!ForkPipeWriteAll(hPipe, &posCount, sizeof(posCount))) return false;
+    if (!ForkWriteWStr(hPipe, posZero)) return false;
+    for (uint32_t i = 0; i < posCount; i++) {
+        if (!ForkWriteWStr(hPipe, parent->env->positional[i + 1] ? parent->env->positional[i + 1] : L"")) return false;
+    }
+
+    uint32_t envCount = 0;
+    for (EnvEntry* e = parent->env->head; e; e = e->next) envCount++;
+    if (!ForkPipeWriteAll(hPipe, &envCount, sizeof(envCount))) return false;
+    for (EnvEntry* e = parent->env->head; e; e = e->next) {
+        ForkEnvFlags fl;
+        ZeroMemory(&fl, sizeof(fl));
+        fl.readonly = e->readonly;
+        fl.integer = e->integer;
+        fl.is_float = e->is_float;
+        fl.is_hex_float = e->is_hex_float;
+        fl.is_binary = e->is_binary;
+        fl.float_exponential = e->float_exponential;
+        fl.float_precision = e->float_precision;
+        fl.lowercase = e->lowercase;
+        fl.uppercase = e->uppercase;
+        fl.is_nameref = e->is_nameref;
+        fl.alignment = e->alignment;
+        fl.integerBase = e->integerBase;
+        fl.width = e->width;
+        if (!ForkWriteWStr(hPipe, e->key) || !ForkWriteWStr(hPipe, e->value) ||
+            !ForkPipeWriteAll(hPipe, &fl, sizeof(fl))) {
+            return false;
+        }
+    }
+
+    uint32_t arrCount = 0;
+    for (ShellArray* a = parent->env->arrays; a; a = a->next) arrCount++;
+    if (!ForkPipeWriteAll(hPipe, &arrCount, sizeof(arrCount))) return false;
+    for (ShellArray* a = parent->env->arrays; a; a = a->next) {
+        uint8_t assoc = a->associative ? 1 : 0;
+        uint32_t elemCount = 0;
+        for (ArrayElement* el = a->elements; el; el = el->next) elemCount++;
+        if (!ForkWriteWStr(hPipe, a->name) ||
+            !ForkPipeWriteAll(hPipe, &assoc, sizeof(assoc)) ||
+            !ForkPipeWriteAll(hPipe, &elemCount, sizeof(elemCount))) {
+            return false;
+        }
+        for (ArrayElement* el = a->elements; el; el = el->next) {
+            if (!ForkWriteWStr(hPipe, el->key) || !ForkWriteWStr(hPipe, el->value)) return false;
+        }
+    }
+
+    uint32_t fnCount = 0;
+    for (ShellFunction* fn = parent->functions; fn; fn = fn->next) fnCount++;
+    if (!ForkPipeWriteAll(hPipe, &fnCount, sizeof(fnCount))) return false;
+    for (ShellFunction* fn = parent->functions; fn; fn = fn->next) {
+        uint8_t kshStyle = fn->isKshStyle ? 1 : 0;
+        if (!ForkWriteWStr(hPipe, fn->name) ||
+            !ForkWriteWStr(hPipe, fn->body ? fn->body : L"") ||
+            !ForkPipeWriteAll(hPipe, &kshStyle, sizeof(kshStyle))) {
+            return false;
+        }
+    }
+
+    uint32_t aliasCount = 0;
+    for (ShellAlias* al = parent->aliases; al; al = al->next) aliasCount++;
+    if (!ForkPipeWriteAll(hPipe, &aliasCount, sizeof(aliasCount))) return false;
+    for (ShellAlias* al = parent->aliases; al; al = al->next) {
+        if (!ForkWriteWStr(hPipe, al->name) || !ForkWriteWStr(hPipe, al->value)) return false;
+    }
+
+    uint32_t typeCount = 0;
+    for (ShellTypeDef* td = parent->types; td; td = td->next) typeCount++;
+    if (!ForkPipeWriteAll(hPipe, &typeCount, sizeof(typeCount))) return false;
+    for (ShellTypeDef* td = parent->types; td; td = td->next) {
+        uint32_t memCount = 0;
+        for (ShellTypeMember* m = td->members; m; m = m->next) memCount++;
+        if (!ForkWriteWStr(hPipe, td->name) ||
+            !ForkPipeWriteAll(hPipe, &memCount, sizeof(memCount))) {
+            return false;
+        }
+        for (ShellTypeMember* m = td->members; m; m = m->next) {
+            uint8_t isFn = m->isFunction ? 1 : 0;
+            if (!ForkWriteWStr(hPipe, m->name) ||
+                !ForkWriteWStr(hPipe, m->defaultValue) ||
+                !ForkPipeWriteAll(hPipe, &isFn, sizeof(isFn)) ||
+                !ForkWriteWStr(hPipe, m->functionBody)) {
+                return false;
+            }
+        }
+    }
+
+    uint32_t trapCount = 0;
+    for (ShellTrap* t = g_traps; t; t = t->next) {
+        if (_wcsicmp(t->sig, L"EXIT") == 0 || wcscmp(t->sig, L"0") == 0) continue;
+        trapCount++;
+    }
+    if (!ForkPipeWriteAll(hPipe, &trapCount, sizeof(trapCount))) return false;
+    for (ShellTrap* t = g_traps; t; t = t->next) {
+        if (_wcsicmp(t->sig, L"EXIT") == 0 || wcscmp(t->sig, L"0") == 0) continue;
+        if (!ForkWriteWStr(hPipe, t->sig) || !ForkWriteWStr(hPipe, t->action)) return false;
+    }
+
+    return ForkWriteWStr(hPipe, command ? command : L"");
+}
+
+bool Shell_ForkSpawn(IShell* parent, const wchar_t* command, bool background,
+    int* outExitCode, DWORD* outPid) {
+    if (!parent || !command || !*command) return false;
+
+    wchar_t exePath[MAX_PATH * 4];
+    DWORD exeLen = GetModuleFileNameW(NULL, exePath, (DWORD)_countof(exePath));
+    if (exeLen == 0 || exeLen >= _countof(exePath)) return false;
+
+    SECURITY_ATTRIBUTES sa;
+    ZeroMemory(&sa, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE hReadPipe = NULL;
+    HANDLE hWritePipe = NULL;
+    if (!CreatePipe(&hReadPipe, &hWritePipe, &sa, 0)) return false;
+    SetHandleInformation(hWritePipe, HANDLE_FLAG_INHERIT, 0);
+
+    HANDLE dupFds[KSH_FD_COUNT] = {0};
+    uint64_t fdValues[KSH_FD_COUNT] = {0};
+    for (int fd = 3; fd < KSH_FD_COUNT; ++fd) {
+        if (parent->fdTable[fd]) {
+            HANDLE hDup = NULL;
+            if (DuplicateHandle(GetCurrentProcess(), parent->fdTable[fd],
+                    GetCurrentProcess(), &hDup, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
+                dupFds[fd] = hDup;
+                fdValues[fd] = (uint64_t)(uintptr_t)hDup;
+            }
+        }
+    }
+
+    wchar_t pipeArg[32];
+    swprintf_s(pipeArg, _countof(pipeArg), L"%llu", (unsigned long long)(uintptr_t)hReadPipe);
+    wchar_t* childArgv[3] = { exePath, L"--fork-pipe", pipeArg };
+    wchar_t* cmdline = BuildWin32CommandLine(childArgv, 3);
+
+    fflush(stdout);
+    fflush(stderr);
+
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    intptr_t osIn = _get_osfhandle(0);
+    intptr_t osOut = _get_osfhandle(1);
+    intptr_t osErr = _get_osfhandle(2);
+    si.hStdInput = (osIn != -1) ? (HANDLE)osIn : GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = (osOut != -1) ? (HANDLE)osOut : GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = (osErr != -1) ? (HANDLE)osErr : GetStdHandle(STD_ERROR_HANDLE);
+    ZeroMemory(&pi, sizeof(pi));
+
+    BOOL created = cmdline && CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+    free(cmdline);
+    CloseHandle(hReadPipe);
+    for (int fd = 3; fd < KSH_FD_COUNT; ++fd) {
+        if (dupFds[fd]) CloseHandle(dupFds[fd]);
+    }
+
+    if (!created) {
+        CloseHandle(hWritePipe);
+        return false;
+    }
+    CloseHandle(pi.hThread);
+
+    bool wrote = ForkWriteShellSnapshot(hWritePipe, parent, fdValues, command);
+    CloseHandle(hWritePipe);
+
+    if (!wrote) {
+        WaitForSingleObject(pi.hProcess, 1000);
+        CloseHandle(pi.hProcess);
+        return false;
+    }
+
+    if (outPid) *outPid = pi.dwProcessId;
+    if (background) {
+        int jid = Shell_AddJob(pi.dwProcessId, pi.hProcess, command);
+        if (parent->interactive) wprintf(L"[%d] %lu\n", jid, pi.dwProcessId);
+        if (outExitCode) *outExitCode = 0;
+    } else {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hProcess);
+        if (outExitCode) *outExitCode = (int)exitCode;
+    }
+    return true;
+}
+
+int Shell_RunForkChild(IShell* shell, const wchar_t* pipeHandleArg) {
+    if (!shell || !pipeHandleArg || !*pipeHandleArg) return 1;
+    wchar_t* endPtr = NULL;
+    unsigned long long rawHandle = _wcstoui64(pipeHandleArg, &endPtr, 10);
+    if (!endPtr || *endPtr != L'\0' || rawHandle == 0) return 1;
+    HANDLE hPipe = (HANDLE)(uintptr_t)rawHandle;
+
+    ForkSnapshotHeader hdr;
+    if (!ForkPipeReadAll(hPipe, &hdr, sizeof(hdr)) ||
+        hdr.magic != KSH_FORK_MAGIC || hdr.version != KSH_FORK_VERSION) {
+        CloseHandle(hPipe);
+        return 1;
+    }
+
+    shell->isSubshell = true;
+    shell->subshellDepth = hdr.subshellDepth;
+    shell->getoptsOffset = hdr.getoptsOffset;
+    shell->getoptsLastOptind = hdr.getoptsLastOptind;
+    shell->errexit = hdr.errexit;
+    shell->env->nounset = hdr.nounset;
+    shell->xtrace = hdr.xtrace;
+    shell->verbose = hdr.verbose;
+    shell->noglob = hdr.noglob;
+    shell->allexport = hdr.allexport;
+    shell->noclobber = hdr.noclobber;
+    shell->pipefail = hdr.pipefail;
+    shell->noexec = hdr.noexec;
+    shell->notify = hdr.notify;
+    shell->monitor = hdr.monitor;
+    shell->hashall = hdr.hashall;
+    shell->posix = hdr.posix;
+    shell->editMode = hdr.editMode;
+    shell->fileMask = hdr.fileMask;
+    memcpy(shell->limits, hdr.limits, sizeof(shell->limits));
+    for (int fd = 3; fd < KSH_FD_COUNT; ++fd) {
+        shell->fdTable[fd] = (HANDLE)(uintptr_t)hdr.fds[fd];
+    }
+
+    wchar_t* cwd = NULL;
+    if (!ForkReadWStr(hPipe, &cwd)) { CloseHandle(hPipe); return 1; }
+    if (cwd && *cwd) (void)SetCurrentDirectoryW(cwd);
+    free(cwd);
+
+    uint32_t dirCount = 0;
+    if (!ForkPipeReadAll(hPipe, &dirCount, sizeof(dirCount))) { CloseHandle(hPipe); return 1; }
+    DirectoryStackEntry** dirTail = &shell->directoryStack;
+    for (uint32_t i = 0; i < dirCount; i++) {
+        wchar_t* path = NULL;
+        wchar_t* drive = NULL;
+        if (!ForkReadWStr(hPipe, &path) || !ForkReadWStr(hPipe, &drive)) {
+            free(path); free(drive); CloseHandle(hPipe); return 1;
+        }
+        DirectoryStackEntry* entry = (DirectoryStackEntry*)calloc(1, sizeof(DirectoryStackEntry));
+        if (entry) {
+            entry->path = path;
+            if (drive) wcsncpy_s(entry->mappedDrive, _countof(entry->mappedDrive), drive, _TRUNCATE);
+            *dirTail = entry;
+            dirTail = &entry->next;
+        } else {
+            free(path);
+        }
+        free(drive);
+    }
+
+    uint32_t posCount = 0;
+    wchar_t* posZero = NULL;
+    if (!ForkPipeReadAll(hPipe, &posCount, sizeof(posCount)) ||
+        !ForkReadWStr(hPipe, &posZero) || posCount > MAX_ARGS) {
+        free(posZero); CloseHandle(hPipe); return 1;
+    }
+    wchar_t** posArgs = posCount > 0 ? (wchar_t**)calloc(posCount, sizeof(wchar_t*)) : NULL;
+    if (posCount > 0 && !posArgs) { free(posZero); CloseHandle(hPipe); return 1; }
+    for (uint32_t i = 0; i < posCount; i++) {
+        if (!ForkReadWStr(hPipe, &posArgs[i])) {
+            for (uint32_t j = 0; j < i; j++) free(posArgs[j]);
+            free(posArgs); free(posZero); CloseHandle(hPipe); return 1;
+        }
+    }
+    Env_SetPositional(shell->env, posZero ? posZero : L"ksh", (int)posCount, posArgs);
+    free(posZero);
+    for (uint32_t i = 0; i < posCount; i++) free(posArgs[i]);
+    free(posArgs);
+
+    uint32_t envCount = 0;
+    if (!ForkPipeReadAll(hPipe, &envCount, sizeof(envCount))) { CloseHandle(hPipe); return 1; }
+    shell->env->skipWin32EnvSync = true;
+    for (uint32_t i = 0; i < envCount; i++) {
+        wchar_t* key = NULL;
+        wchar_t* val = NULL;
+        ForkEnvFlags fl;
+        if (!ForkReadWStr(hPipe, &key) || !ForkReadWStr(hPipe, &val) ||
+            !ForkPipeReadAll(hPipe, &fl, sizeof(fl))) {
+            free(key); free(val); CloseHandle(hPipe); return 1;
+        }
+        if (key) {
+            shell->env->Set(shell->env, key, val ? val : L"");
+            EnvEntry* se = Env_FindEntry(shell->env, key);
+            if (se) {
+                se->dirty = false;
+                se->readonly = fl.readonly;
+                se->integer = fl.integer;
+                se->is_float = fl.is_float;
+                se->is_hex_float = fl.is_hex_float;
+                se->is_binary = fl.is_binary;
+                se->float_exponential = fl.float_exponential;
+                se->float_precision = fl.float_precision;
+                se->lowercase = fl.lowercase;
+                se->uppercase = fl.uppercase;
+                se->is_nameref = fl.is_nameref;
+                se->alignment = fl.alignment;
+                se->integerBase = fl.integerBase;
+                se->width = fl.width;
+            }
+        }
+        free(key);
+        free(val);
+    }
+    shell->env->skipWin32EnvSync = false;
+
+    uint32_t arrCount = 0;
+    if (!ForkPipeReadAll(hPipe, &arrCount, sizeof(arrCount))) { CloseHandle(hPipe); return 1; }
+    for (uint32_t i = 0; i < arrCount; i++) {
+        wchar_t* arrName = NULL;
+        uint8_t assoc = 0;
+        uint32_t elemCount = 0;
+        if (!ForkReadWStr(hPipe, &arrName) ||
+            !ForkPipeReadAll(hPipe, &assoc, sizeof(assoc)) ||
+            !ForkPipeReadAll(hPipe, &elemCount, sizeof(elemCount))) {
+            free(arrName); CloseHandle(hPipe); return 1;
+        }
+        ShellArray* sarr = arrName ? Env_CreateArray(shell->env, arrName, assoc != 0) : NULL;
+        free(arrName);
+        for (uint32_t j = 0; j < elemCount; j++) {
+            wchar_t* ek = NULL;
+            wchar_t* ev = NULL;
+            if (!ForkReadWStr(hPipe, &ek) || !ForkReadWStr(hPipe, &ev)) {
+                free(ek); free(ev); CloseHandle(hPipe); return 1;
+            }
+            if (sarr && ek) Env_ArraySet(sarr, ek, ev ? ev : L"");
+            free(ek);
+            free(ev);
+        }
+    }
+
+    uint32_t fnCount = 0;
+    if (!ForkPipeReadAll(hPipe, &fnCount, sizeof(fnCount))) { CloseHandle(hPipe); return 1; }
+    for (uint32_t i = 0; i < fnCount; i++) {
+        wchar_t* fname = NULL;
+        wchar_t* fbody = NULL;
+        uint8_t kshStyle = 0;
+        if (!ForkReadWStr(hPipe, &fname) || !ForkReadWStr(hPipe, &fbody) ||
+            !ForkPipeReadAll(hPipe, &kshStyle, sizeof(kshStyle))) {
+            free(fname); free(fbody); CloseHandle(hPipe); return 1;
+        }
+        if (fname) {
+            Shell_SetFunction(shell, fname, fbody ? fbody : L"");
+            ShellFunction* fn = Shell_FindFunction(shell, fname);
+            if (fn) fn->isKshStyle = (kshStyle != 0);
+        }
+        free(fname);
+        free(fbody);
+    }
+
+    uint32_t aliasCount = 0;
+    if (!ForkPipeReadAll(hPipe, &aliasCount, sizeof(aliasCount))) { CloseHandle(hPipe); return 1; }
+    for (uint32_t i = 0; i < aliasCount; i++) {
+        wchar_t* aname = NULL;
+        wchar_t* aval = NULL;
+        if (!ForkReadWStr(hPipe, &aname) || !ForkReadWStr(hPipe, &aval)) {
+            free(aname); free(aval); CloseHandle(hPipe); return 1;
+        }
+        if (aname && aval) Shell_SetAlias(shell, aname, aval);
+        free(aname);
+        free(aval);
+    }
+
+    uint32_t typeCount = 0;
+    if (!ForkPipeReadAll(hPipe, &typeCount, sizeof(typeCount))) { CloseHandle(hPipe); return 1; }
+    for (uint32_t i = 0; i < typeCount; i++) {
+        wchar_t* tname = NULL;
+        uint32_t memCount = 0;
+        if (!ForkReadWStr(hPipe, &tname) || !ForkPipeReadAll(hPipe, &memCount, sizeof(memCount))) {
+            free(tname); CloseHandle(hPipe); return 1;
+        }
+        ShellTypeMember* headCopy = NULL;
+        ShellTypeMember** tailCopy = &headCopy;
+        for (uint32_t j = 0; j < memCount; j++) {
+            wchar_t* mname = NULL;
+            wchar_t* mdef = NULL;
+            uint8_t isFn = 0;
+            wchar_t* mfbody = NULL;
+            if (!ForkReadWStr(hPipe, &mname) || !ForkReadWStr(hPipe, &mdef) ||
+                !ForkPipeReadAll(hPipe, &isFn, sizeof(isFn)) || !ForkReadWStr(hPipe, &mfbody)) {
+                free(mname); free(mdef); free(mfbody);
+                while (headCopy) {
+                    ShellTypeMember* nx = headCopy->next;
+                    free(headCopy->functionBody);
+                    free(headCopy);
+                    headCopy = nx;
+                }
+                free(tname); CloseHandle(hPipe); return 1;
+            }
+            ShellTypeMember* mc = (ShellTypeMember*)calloc(1, sizeof(ShellTypeMember));
+            if (mc) {
+                if (mname) wcsncpy_s(mc->name, _countof(mc->name), mname, _TRUNCATE);
+                if (mdef) wcsncpy_s(mc->defaultValue, _countof(mc->defaultValue), mdef, _TRUNCATE);
+                mc->isFunction = (isFn != 0);
+                mc->functionBody = mfbody;
+                *tailCopy = mc;
+                tailCopy = &mc->next;
+            } else {
+                free(mfbody);
+            }
+            free(mname);
+            free(mdef);
+        }
+        if (!tname || !Shell_RegisterType(shell, tname, headCopy)) {
+            while (headCopy) {
+                ShellTypeMember* nx = headCopy->next;
+                free(headCopy->functionBody);
+                free(headCopy);
+                headCopy = nx;
+            }
+        }
+        free(tname);
+    }
+
+    uint32_t trapCount = 0;
+    if (!ForkPipeReadAll(hPipe, &trapCount, sizeof(trapCount))) { CloseHandle(hPipe); return 1; }
+    for (uint32_t i = 0; i < trapCount; i++) {
+        wchar_t* sig = NULL;
+        wchar_t* action = NULL;
+        if (!ForkReadWStr(hPipe, &sig) || !ForkReadWStr(hPipe, &action)) {
+            free(sig); free(action); CloseHandle(hPipe); return 1;
+        }
+        if (sig) Shell_SetTrapAction(sig, action);
+        free(sig);
+        free(action);
+    }
+
+    wchar_t* command = NULL;
+    if (!ForkReadWStr(hPipe, &command)) { CloseHandle(hPipe); return 1; }
+    CloseHandle(hPipe);
+
+    g_active_shell = shell;
+    int status = command ? shell->ExecuteLine(shell, command) : 0;
+    free(command);
+    return status;
+}
+
+/* Runs a bare-& segment in a forked child copy of this shell so builtins,
+   functions, unexported variables, and redirections work, and registers it as a job so $! is set. */
 static void Shell_StartBackgroundSegment(IShell* self, const wchar_t* text, size_t len) {
     while (len && iswspace(*text)) { text++; len--; }
     while (len && iswspace(text[len - 1])) len--;
@@ -2244,27 +3017,7 @@ static void Shell_StartBackgroundSegment(IShell* self, const wchar_t* text, size
     memcpy(seg, text, len * sizeof(wchar_t));
     seg[len] = L'\0';
 
-    wchar_t exePath[MAX_PATH * 4];
-    DWORD exeLen = GetModuleFileNameW(NULL, exePath, (DWORD)_countof(exePath));
-    if (exeLen == 0 || exeLen >= _countof(exePath)) {
-        free(seg);
-        return;
-    }
-
-    wchar_t* childArgv[3] = { exePath, L"-c", seg };
-    wchar_t* cmdline = BuildWin32CommandLine(childArgv, 3);
-    STARTUPINFOW si;
-    PROCESS_INFORMATION pi;
-    ZeroMemory(&si, sizeof(si));
-    si.cb = sizeof(si);
-    ZeroMemory(&pi, sizeof(pi));
-    if (cmdline && CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        int jid = Shell_AddJob(pi.dwProcessId, pi.hProcess, seg);
-        /* Non-interactive shells stay silent, as POSIX requires. */
-        if (self->interactive) wprintf(L"[%d] %lu\n", jid, pi.dwProcessId);
-    }
-    free(cmdline);
+    (void)Shell_ForkSpawn(self, seg, true, NULL, NULL);
     free(seg);
 }
 
@@ -2327,6 +3080,10 @@ int Shell_ExecuteLine(IShell* self, const wchar_t* line) {
 
         if (current == L'(') parenDepth++;
         else if (current == L')') { if (parenDepth > 0) parenDepth--; }
+
+        if (current == L'{' && i > 0 && line[i - 1] == L'$' && iswspace(line[i + 1])) {
+            braceDepth++;
+        }
 
         bool atWordStart = (i == 0 || iswspace(line[i - 1]) || line[i - 1] == L';' || line[i - 1] == L'\n');
         if (atWordStart) {
@@ -2402,6 +3159,14 @@ int Shell_ExecuteLine(IShell* self, const wchar_t* line) {
                 if (s_executeLineDepth == 0) Shell_ProcessProcSubstCleanup(self);
                 return self->last_status;
             }
+            if (status != 0 && operation == L';') {
+                static int s_in_err_trap = 0;
+                if (!s_in_err_trap) {
+                    s_in_err_trap++;
+                    Shell_FireTrap(self, L"ERR");
+                    s_in_err_trap--;
+                }
+            }
             if (self->errexit && status != 0 && operation == L';') {
                 self->running = false;
                 s_executeLineDepth--;
@@ -2434,6 +3199,14 @@ int Shell_ExecuteLine(IShell* self, const wchar_t* line) {
             }
         } else {
             int status = ExecuteLineSegment(self, line + start, length - start);
+            if (status != 0) {
+                static int s_in_err_trap_end = 0;
+                if (!s_in_err_trap_end) {
+                    s_in_err_trap_end++;
+                    Shell_FireTrap(self, L"ERR");
+                    s_in_err_trap_end--;
+                }
+            }
             if (self->errexit && status != 0) self->running = false;
         }
     }
@@ -2516,7 +3289,8 @@ wchar_t* Shell_CaptureCommandOutput(struct IShell* shell, const wchar_t* command
         _close(savedStdOutFd);
     }
     CloseHandle(hWritePipe);
-    SetStdHandle(STD_OUTPUT_HANDLE, savedStdOutHandle);
+    intptr_t restoredOut = _get_osfhandle(_fileno(stdout));
+    SetStdHandle(STD_OUTPUT_HANDLE, (restoredOut != -1) ? (HANDLE)restoredOut : savedStdOutHandle);
 
     if (hReaderThread) {
         WaitForSingleObject(hReaderThread, INFINITE);
@@ -2575,6 +3349,132 @@ bool IsBatchFileName(const wchar_t* path) {
 
 
 
+static bool IsNativeShellName(const wchar_t* name) {
+    if (!name || !*name) return false;
+    wchar_t base[64];
+    wcsncpy_s(base, _countof(base), name, _TRUNCATE);
+    size_t len = wcslen(base);
+    if (len > 4 && _wcsicmp(base + len - 4, L".exe") == 0) {
+        base[len - 4] = L'\0';
+    }
+    return _wcsicmp(base, L"sh") == 0 ||
+           _wcsicmp(base, L"ksh") == 0 ||
+           _wcsicmp(base, L"ksh93") == 0 ||
+           _wcsicmp(base, L"ntksh") == 0 ||
+           _wcsicmp(base, L"bash") == 0;
+}
+
+void Ksh_FreeShebangInfo(KshShebangInfo* info) {
+    if (!info) return;
+    free(info->arg);
+    info->arg = NULL;
+}
+
+bool Ksh_ParseShebangLine(const wchar_t* rawLine, KshShebangInfo* out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!rawLine) return false;
+    if (rawLine[0] == 0xFEFF) rawLine++;
+    if (wcsncmp(rawLine, L"#!", 2) != 0) return false;
+
+    const wchar_t* p = rawLine + 2;
+    while (*p && (*p == L' ' || *p == L'\t')) p++;
+    if (!*p || *p == L'\r' || *p == L'\n') return false;
+
+    /* Extract interpreter token */
+    const wchar_t* interpStart = p;
+    while (*p && !iswspace(*p)) p++;
+    size_t interpLen = (size_t)(p - interpStart);
+    if (interpLen == 0 || interpLen >= _countof(out->interp)) return false;
+
+    wchar_t rawInterp[MAX_PATH];
+    memcpy(rawInterp, interpStart, interpLen * sizeof(wchar_t));
+    rawInterp[interpLen] = L'\0';
+
+    while (*p && (*p == L' ' || *p == L'\t')) p++;
+    size_t restLen = wcslen(p);
+    while (restLen > 0 && (p[restLen - 1] == L'\r' || p[restLen - 1] == L'\n' ||
+                           p[restLen - 1] == L' ' || p[restLen - 1] == L'\t')) {
+        restLen--;
+    }
+
+    const wchar_t* base = wcsrchr(rawInterp, L'/');
+    const wchar_t* bslash = wcsrchr(rawInterp, L'\\');
+    if (bslash && (!base || bslash > base)) base = bslash;
+    const wchar_t* interpBase = base ? base + 1 : rawInterp;
+
+    /* Handle #!/usr/bin/env [-S] <cmd> [args...] */
+    if (_wcsicmp(interpBase, L"env") == 0 || _wcsicmp(interpBase, L"env.exe") == 0) {
+        if (restLen == 0) return false;
+        const wchar_t* ep = p;
+        const wchar_t* epEnd = p + restLen;
+        if ((size_t)(epEnd - ep) >= 2 && wcsncmp(ep, L"-S", 2) == 0 &&
+            (ep + 2 == epEnd || ep[2] == L' ' || ep[2] == L'\t')) {
+            ep += 2;
+            while (ep < epEnd && (*ep == L' ' || *ep == L'\t')) ep++;
+        }
+        const wchar_t* cmdStart = ep;
+        while (ep < epEnd && !iswspace(*ep)) ep++;
+        size_t cmdLen = (size_t)(ep - cmdStart);
+        if (cmdLen == 0 || cmdLen >= _countof(out->interp)) return false;
+        memcpy(out->interp, cmdStart, cmdLen * sizeof(wchar_t));
+        out->interp[cmdLen] = L'\0';
+        while (ep < epEnd && (*ep == L' ' || *ep == L'\t')) ep++;
+        if (ep < epEnd) {
+            size_t alen = (size_t)(epEnd - ep);
+            out->arg = (wchar_t*)malloc((alen + 1) * sizeof(wchar_t));
+            if (out->arg) {
+                memcpy(out->arg, ep, alen * sizeof(wchar_t));
+                out->arg[alen] = L'\0';
+            }
+        }
+        out->isShebang = true;
+        out->isNativeShell = IsNativeShellName(out->interp);
+        return true;
+    }
+
+    out->isShebang = true;
+    out->isNativeShell = IsNativeShellName(interpBase);
+    /* Keep Windows paths intact (C:\...); map POSIX /usr/bin/foo -> foo for PATH lookup */
+    if (rawInterp[0] == L'/') {
+        wcsncpy_s(out->interp, _countof(out->interp), interpBase, _TRUNCATE);
+    } else {
+        wcsncpy_s(out->interp, _countof(out->interp), rawInterp, _TRUNCATE);
+    }
+    if (restLen > 0) {
+        out->arg = (wchar_t*)malloc((restLen + 1) * sizeof(wchar_t));
+        if (out->arg) {
+            memcpy(out->arg, p, restLen * sizeof(wchar_t));
+            out->arg[restLen] = L'\0';
+        }
+    }
+    return true;
+}
+
+bool Ksh_InspectFileShebang(const wchar_t* path, KshShebangInfo* out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    if (!path || !*path) return false;
+    DWORD attrs = Ksh_GetFileAttributes(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    FILE* fp = Ksh_OpenFile(path, L"rb", _SH_DENYNO);
+    if (!fp) return false;
+    char raw[1024];
+    size_t nread = fread(raw, 1, sizeof(raw) - 1, fp);
+    fclose(fp);
+    if (nread < 2) return false;
+    raw[nread] = '\0';
+    char* nl = strchr(raw, '\n');
+    if (nl) *nl = '\0';
+    wchar_t wline[1024];
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, raw, -1, wline, _countof(wline));
+    if (wlen <= 0) {
+        wlen = MultiByteToWideChar(CP_ACP, 0, raw, -1, wline, _countof(wline));
+    }
+    if (wlen <= 0) return false;
+    return Ksh_ParseShebangLine(wline, out);
+}
+
 int Shell_RunScript(IShell* self, const wchar_t* filename) {
     if (IsBatchFileName(filename)) {
         int argumentCount = self->env->positionalCount > 1 ?
@@ -2610,43 +3510,24 @@ int Shell_RunScript(IShell* self, const wchar_t* filename) {
             if (line[0] == 0xFEFF) {
                 memmove(line, line + 1, (wcslen(line + 1) + 1) * sizeof(wchar_t));
             }
-            if (wcsncmp(line, L"#!", 2) == 0) {
-                const wchar_t* interp = line + 2;
-                while (*interp && iswspace(*interp)) interp++;
-                if (wcsstr(interp, L"/usr/bin/env ") || wcsstr(interp, L"env ")) {
-                    const wchar_t* cmdName = wcsstr(interp, L"env ") + 4;
-                    while (*cmdName && iswspace(*cmdName)) cmdName++;
-                    if (_wcsnicmp(cmdName, L"sh", 2) != 0 &&
-                        _wcsnicmp(cmdName, L"bash", 4) != 0 &&
-                        _wcsnicmp(cmdName, L"ksh", 3) != 0) {
-                        wchar_t execBuf[MAX_LINE_LEN] = {0};
-                        if (Ksh_AppendShellWord(execBuf, _countof(execBuf), cmdName) &&
-                            Ksh_AppendShellWord(execBuf, _countof(execBuf), filename)) {
-                            fclose(fp);
-                            return self->ExecuteLine(self, execBuf);
-                        }
-                        fclose(fp);
-                        return 1;
+            KshShebangInfo sb;
+            if (Ksh_ParseShebangLine(line, &sb)) {
+                if (!sb.isNativeShell) {
+                    wchar_t execBuf[MAX_LINE_LEN * 2] = {0};
+                    bool ok = Ksh_AppendShellWord(execBuf, _countof(execBuf), sb.interp);
+                    if (ok && sb.arg && *sb.arg) {
+                        ok = Ksh_AppendShellWord(execBuf, _countof(execBuf), sb.arg);
                     }
-                } else if (!wcsstr(interp, L"sh") && !wcsstr(interp, L"ksh") && !wcsstr(interp, L"bash")) {
-                    const wchar_t* baseInterp = wcsrchr(interp, L'/');
-                    if (!baseInterp) baseInterp = wcsrchr(interp, L'\\');
-                    baseInterp = baseInterp ? baseInterp + 1 : interp;
-                    wchar_t interpName[128];
-                    wcsncpy_s(interpName, _countof(interpName), baseInterp, _TRUNCATE);
-                    wchar_t* space = wcschr(interpName, L' ');
-                    if (space) *space = L'\0';
-                    if (*interpName) {
-                        wchar_t execBuf[MAX_LINE_LEN] = {0};
-                        if (Ksh_AppendShellWord(execBuf, _countof(execBuf), interpName) &&
-                            Ksh_AppendShellWord(execBuf, _countof(execBuf), filename)) {
-                            fclose(fp);
-                            return self->ExecuteLine(self, execBuf);
-                        }
-                        fclose(fp);
-                        return 1;
+                    if (ok) ok = Ksh_AppendShellWord(execBuf, _countof(execBuf), filename);
+                    for (int pi = 1; ok && pi < self->env->positionalCount; pi++) {
+                        ok = Ksh_AppendShellWord(execBuf, _countof(execBuf), self->env->positional[pi]);
                     }
+                    Ksh_FreeShebangInfo(&sb);
+                    fclose(fp);
+                    if (ok) return self->ExecuteLine(self, execBuf);
+                    return 1;
                 }
+                Ksh_FreeShebangInfo(&sb);
                 continue;
             }
         }
@@ -2737,8 +3618,9 @@ int Shell_RunScript(IShell* self, const wchar_t* filename) {
 
         wchar_t functionName[MAX_LINE_LEN];
         size_t bodyStart = 0;
-        if (Shell_ParseFunctionHeader(line, functionName,
-                _countof(functionName), &bodyStart)) {
+        bool isKshFunc = false;
+        if (Shell_ParseFunctionHeaderEx(line, functionName,
+                _countof(functionName), &bodyStart, &isKshFunc)) {
             wchar_t* body = NULL;
             size_t endIndex = 0;
             if (!Shell_CollectFunctionBody(fp, line, bodyStart, &body, &endIndex, Script_FunctionHeredocs()) ||
@@ -2749,6 +3631,8 @@ int Shell_RunScript(IShell* self, const wchar_t* filename) {
                 status = 2;
                 break;
             }
+            ShellFunction* defined = Shell_FindFunction(self, functionName);
+            if (defined) defined->isKshStyle = isKshFunc;
             free(body);
             const wchar_t* rest = line + endIndex;
             while (*rest && (iswspace(*rest) || *rest == L';')) rest++;

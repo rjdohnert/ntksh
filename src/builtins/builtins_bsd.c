@@ -4,6 +4,7 @@
 #include <ksh/builtins.h>
 #include <ksh/help.h>
 #include <aclapi.h>
+#include <aclapi.h>
 #include <time.h>
 #include <math.h>
 
@@ -554,6 +555,38 @@ typedef struct {
     bool is_octal;
 } ChmodContext;
 
+static void ApplyPosixDacl(const wchar_t* path, int mode) {
+    PSECURITY_DESCRIPTOR pSD = NULL;
+    PSID pOwnerSid = NULL;
+    PACL pOldDacl = NULL;
+    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &pOwnerSid, NULL, &pOldDacl, NULL, &pSD) != ERROR_SUCCESS) {
+        return;
+    }
+    DWORD ownerRights = DELETE | READ_CONTROL | WRITE_DAC | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    if (mode & 0400) ownerRights |= FILE_GENERIC_READ;
+    if (mode & 0200) ownerRights |= FILE_GENERIC_WRITE;
+    if (mode & 0100) ownerRights |= FILE_GENERIC_EXECUTE;
+
+    EXPLICIT_ACCESSW ea;
+    ZeroMemory(&ea, sizeof(ea));
+    ea.grfAccessPermissions = ownerRights;
+    ea.grfAccessMode = SET_ACCESS;
+    ea.grfInheritance = NO_INHERITANCE;
+    ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+    ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+    ea.Trustee.ptstrName = (LPWSTR)pOwnerSid;
+
+    PACL pNewDacl = NULL;
+    if (SetEntriesInAclW(1, &ea, pOldDacl, &pNewDacl) == ERROR_SUCCESS && pNewDacl) {
+        (void)SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+            NULL, NULL, pNewDacl, NULL);
+        LocalFree(pNewDacl);
+    }
+    LocalFree(pSD);
+}
+
 static void ApplyChmod(const wchar_t* path, void* ctx) {
     ChmodContext* c = (ChmodContext*)ctx;
     DWORD attrs = GetFileAttributesW(path);
@@ -563,6 +596,7 @@ static void ApplyChmod(const wchar_t* path, void* ctx) {
     }
 
     DWORD new_attrs = attrs;
+    int eff_mode = c->is_octal ? c->octal_mode : 0644;
     if (c->is_octal) {
         /* If write bits (0222) are absent, set READONLY */
         if ((c->octal_mode & 0222) == 0) {
@@ -577,18 +611,25 @@ static void ApplyChmod(const wchar_t* path, void* ctx) {
             while (*m && *m != L'+' && *m != L'-' && *m != L'=') m++;
             if (!*m) break;
             op = *m++;
-            bool has_w = false;
+            bool has_w = false, has_x = false;
             while (*m && *m != L',') {
                 if (*m == L'w') has_w = true;
+                if (*m == L'x') has_x = true;
                 m++;
             }
             if (op == L'+' && has_w) new_attrs &= ~FILE_ATTRIBUTE_READONLY;
             else if (op == L'-' && has_w) new_attrs |= FILE_ATTRIBUTE_READONLY;
             else if (op == L'=' && !has_w) new_attrs |= FILE_ATTRIBUTE_READONLY;
             else if (op == L'=' && has_w) new_attrs &= ~FILE_ATTRIBUTE_READONLY;
+            if (op == L'+' && has_x) eff_mode |= 0111;
+            else if (op == L'-' && has_x) eff_mode &= ~0111;
+            if (op == L'+' && has_w) eff_mode |= 0200;
+            else if (op == L'-' && has_w) eff_mode &= ~0222;
             if (*m == L',') m++;
         }
     }
+
+    ApplyPosixDacl(path, eff_mode);
 
     if (new_attrs != attrs) {
         if (!SetFileAttributesW(path, new_attrs)) {

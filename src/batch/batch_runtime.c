@@ -1719,7 +1719,7 @@ static int Batch_ExecuteProgram(IShell* shell, BatchContext* context,
     CommandAST probe;
     memset(&probe, 0, sizeof(probe));
     probe.argc = 1;
-    probe.argv[0] = argv[0];
+    probe.argv = &argv[0];
     bool internal = Batch_IsInternalCommand(name);
     wchar_t program[MAX_PATH * 2];
     int status;
@@ -1753,7 +1753,7 @@ static int Batch_ExecuteProgram(IShell* shell, BatchContext* context,
         CommandAST command;
         memset(&command, 0, sizeof(command));
         command.argc = argc;
-        for (int i = 0; i < argc; ++i) command.argv[i] = argv[i];
+        command.argv = argv;
         int code = 0;
         status = TryExecBuiltin(shell, &command, &code) ? code : 1;
     } else if (Shell_HasFunction(shell, name)) {

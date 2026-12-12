@@ -1544,3 +1544,81 @@ bool Builtin_Top(CommandAST* cmd, int* code) {
     return true;
 }
 
+bool Builtin_Fork(IShell* shell, CommandAST* cmd, int* code) {
+    if (!shell || !cmd || !code) return true;
+    bool background = false;
+    bool scriptMode = false;
+    int argi = 1;
+
+    while (argi < cmd->argc && cmd->argv[argi] && cmd->argv[argi][0] == L'-') {
+        const wchar_t* opt = cmd->argv[argi];
+        if (wcscmp(opt, L"--") == 0) {
+            argi++;
+            break;
+        }
+        if (wcscmp(opt, L"-h") == 0 || wcscmp(opt, L"--help") == 0) {
+            wprintf(L"Usage: fork [-b] [-c script | command [args...]]\n");
+            wprintf(L"  -b    Run forked child in background (sets $!)\n");
+            wprintf(L"  -c    Execute single script string in forked child\n");
+            *code = 0;
+            return true;
+        }
+        bool matched = false;
+        for (const wchar_t* p = opt + 1; *p; p++) {
+            if (*p == L'b') { background = true; matched = true; }
+            else if (*p == L'c') { scriptMode = true; matched = true; }
+            else {
+                fwprintf(stderr, L"fork: unknown option: -%lc\n", *p);
+                *code = 1;
+                return true;
+            }
+        }
+        if (!matched) break;
+        argi++;
+        if (scriptMode) break;
+    }
+
+    if (argi >= cmd->argc) {
+        fwprintf(stderr, L"Usage: fork [-b] [-c script | command [args...]]\n");
+        *code = 1;
+        return true;
+    }
+
+    const wchar_t* commandStr = NULL;
+    wchar_t* builtCmd = NULL;
+    if (scriptMode) {
+        commandStr = cmd->argv[argi];
+    } else {
+        size_t cap = 256;
+        for (int i = argi; i < cmd->argc; i++) {
+            if (cmd->argv[i]) cap += wcslen(cmd->argv[i]) * 2 + 8;
+        }
+        builtCmd = (wchar_t*)calloc(cap, sizeof(wchar_t));
+        if (!builtCmd) {
+            *code = 1;
+            return true;
+        }
+        for (int i = argi; i < cmd->argc; i++) {
+            if (!Ksh_AppendShellWord(builtCmd, cap, cmd->argv[i] ? cmd->argv[i] : L"")) {
+                free(builtCmd);
+                fwprintf(stderr, L"fork: command too long\n");
+                *code = 1;
+                return true;
+            }
+        }
+        commandStr = builtCmd;
+    }
+
+    int childExit = 0;
+    DWORD childPid = 0;
+    bool ok = Shell_ForkSpawn(shell, commandStr, background, &childExit, &childPid);
+    free(builtCmd);
+    if (!ok) {
+        fwprintf(stderr, L"fork: failed to spawn child shell\n");
+        *code = 1;
+        return true;
+    }
+    *code = background ? 0 : childExit;
+    return true;
+}
+

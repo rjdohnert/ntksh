@@ -2068,7 +2068,7 @@ echo second >> "$outputPath"
 
     # 8. Local function scope (local var and typeset var)
     $fnScript = Join-Path $tempDirectory 'fn_local.ksh'
-    [IO.File]::WriteAllText($fnScript, "foo() { local x=inner; echo in_func: `$x; }; x=outer; foo; echo in_global: `$x`nbar() { typeset y=typeset_val; echo in_bar: `$y; }; y=global_val; bar; echo in_global_y: `$y`n", [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($fnScript, "foo() { local x=inner; echo in_func: `$x; }; x=outer; foo; echo in_global: `$x`nfunction bar { typeset y=typeset_val; echo in_bar: `$y; }; y=global_val; bar; echo in_global_y: `$y`n", [Text.UTF8Encoding]::new($false))
     $fnRes = Invoke-Ksh @($fnScript)
     $expectedFn = "in_func: inner`nin_global: outer`nin_bar: typeset_val`nin_global_y: global_val"
     if ($fnRes.ExitCode -eq 0 -and ($fnRes.Stdout.Trim() -replace "`r`n", "`n") -eq $expectedFn) {

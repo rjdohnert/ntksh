@@ -146,13 +146,15 @@ try {
     }
 } catch {}
 
+$ExeTargetJson = $ExeTarget.Replace('\', '\\').Replace('"', '\"')
+
 $fragmentContent = @"
 {
   "profiles": [
     {
       "name": "ntksh (KornShell)",
-      "commandline": "\"$ExeTarget\"",
-      "icon": "\"$ExeTarget\"",
+      "commandline": "\"$ExeTargetJson\"",
+      "icon": "$ExeTargetJson",
       "startingDirectory": "%USERPROFILE%",
       "hidden": false
     }
@@ -193,12 +195,13 @@ function Update-TerminalSettingsFile {
             Copy-Item -Path $SettingsPath -Destination "$SettingsPath.bak" -Force -ErrorAction SilentlyContinue
         } catch {}
 
+        $exeJson = $ExeTarget.Replace('\', '\\').Replace('"', '\"')
         $profileItem = @"
             {
                 "guid": "{9f19a0a4-d13c-47bc-877f-1d8f7b2c62c3}",
                 "name": "ntksh (KornShell)",
-                "commandline": "\"$ExeTarget\"",
-                "icon": "\"$ExeTarget\"",
+                "commandline": "\"$exeJson\"",
+                "icon": "$exeJson",
                 "startingDirectory": "%USERPROFILE%",
                 "hidden": false
             }

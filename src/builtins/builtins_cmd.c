@@ -2070,10 +2070,10 @@ bool Builtin_History(IShell* shell, CommandAST* cmd, int* code) {
         *code = 0;
         return true;
     }
+    wchar_t* fcArgv[3] = { L"fc", L"-l", NULL };
     CommandAST fcCmd = {0};
     fcCmd.argc = 2;
-    fcCmd.argv[0] = L"fc";
-    fcCmd.argv[1] = L"-l";
+    fcCmd.argv = fcArgv;
     return Builtin_FC(shell, &fcCmd, code);
 }
 
@@ -2180,69 +2180,49 @@ bool Builtin_Disown(IShell* shell, CommandAST* cmd, int* code) {
     return true;
 }
 
-bool Builtin_Integer(IShell* shell, CommandAST* cmd, int* code) {
-    CommandAST tsCmd = *cmd;
-    wchar_t* newArgv[MAX_ARGS];
-    newArgv[0] = L"typeset";
-    newArgv[1] = L"-i";
-    for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
+static bool ForwardBuiltinWithFlag(IShell* shell, CommandAST* cmd, int* code,
+    const wchar_t* cmdName, const wchar_t* flag,
+    bool (*target)(IShell*, CommandAST*, int*)) {
+    CommandAST fwd = *cmd;
+    int newArgc = cmd->argc + 1;
+    wchar_t** newArgv = (wchar_t**)malloc((size_t)(newArgc + 1) * sizeof(wchar_t*));
+    if (!newArgv) {
+        *code = 1;
+        return true;
+    }
+    newArgv[0] = (wchar_t*)cmdName;
+    newArgv[1] = (wchar_t*)flag;
+    for (int i = 1; i < cmd->argc; i++) {
         newArgv[i + 1] = cmd->argv[i];
     }
-    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
-    for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
-    return Builtin_Typeset(shell, &tsCmd, code);
+    newArgv[newArgc] = NULL;
+    fwd.argc = newArgc;
+    fwd.arg_cap = newArgc + 1;
+    fwd.argv = newArgv;
+    fwd.argv_owned = false;
+    bool res = target(shell, &fwd, code);
+    free(newArgv);
+    return res;
+}
+
+bool Builtin_Integer(IShell* shell, CommandAST* cmd, int* code) {
+    return ForwardBuiltinWithFlag(shell, cmd, code, L"typeset", L"-i", Builtin_Typeset);
 }
 
 bool Builtin_Float(IShell* shell, CommandAST* cmd, int* code) {
-    CommandAST tsCmd = *cmd;
-    wchar_t* newArgv[MAX_ARGS];
-    newArgv[0] = L"typeset";
-    newArgv[1] = L"-E";
-    for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
-        newArgv[i + 1] = cmd->argv[i];
-    }
-    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
-    for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
-    return Builtin_Typeset(shell, &tsCmd, code);
+    return ForwardBuiltinWithFlag(shell, cmd, code, L"typeset", L"-E", Builtin_Typeset);
 }
 
 bool Builtin_Functions(IShell* shell, CommandAST* cmd, int* code) {
-    CommandAST tsCmd = *cmd;
-    wchar_t* newArgv[MAX_ARGS];
-    newArgv[0] = L"typeset";
-    newArgv[1] = L"-f";
-    for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
-        newArgv[i + 1] = cmd->argv[i];
-    }
-    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
-    for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
-    return Builtin_Typeset(shell, &tsCmd, code);
+    return ForwardBuiltinWithFlag(shell, cmd, code, L"typeset", L"-f", Builtin_Typeset);
 }
 
 bool Builtin_Autoload(IShell* shell, CommandAST* cmd, int* code) {
-    CommandAST tsCmd = *cmd;
-    wchar_t* newArgv[MAX_ARGS];
-    newArgv[0] = L"typeset";
-    newArgv[1] = L"-fu";
-    for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
-        newArgv[i + 1] = cmd->argv[i];
-    }
-    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
-    for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
-    return Builtin_Typeset(shell, &tsCmd, code);
+    return ForwardBuiltinWithFlag(shell, cmd, code, L"typeset", L"-fu", Builtin_Typeset);
 }
 
 bool Builtin_Nameref(IShell* shell, CommandAST* cmd, int* code) {
-    CommandAST tsCmd = *cmd;
-    wchar_t* newArgv[MAX_ARGS];
-    newArgv[0] = L"typeset";
-    newArgv[1] = L"-n";
-    for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
-        newArgv[i + 1] = cmd->argv[i];
-    }
-    tsCmd.argc = (cmd->argc + 1 <= MAX_ARGS) ? (cmd->argc + 1) : MAX_ARGS;
-    for (int i = 0; i < tsCmd.argc; i++) tsCmd.argv[i] = newArgv[i];
-    return Builtin_Typeset(shell, &tsCmd, code);
+    return ForwardBuiltinWithFlag(shell, cmd, code, L"typeset", L"-n", Builtin_Typeset);
 }
 
 bool Builtin_Colon(CommandAST* cmd, int* code) {
@@ -2264,16 +2244,7 @@ bool Builtin_False(CommandAST* cmd, int* code) {
 }
 
 bool Builtin_Hist(IShell* shell, CommandAST* cmd, int* code) {
-    CommandAST fcCmd = *cmd;
-    wchar_t* newArgv[MAX_ARGS];
-    newArgv[0] = L"fc";
-    newArgv[1] = L"-l";
-    for (int i = 1; i < cmd->argc && i + 1 < MAX_ARGS; i++) {
-        newArgv[i + 1] = cmd->argv[i];
-    }
-    fcCmd.argc = cmd->argc + 1;
-    for (int i = 0; i < fcCmd.argc; i++) fcCmd.argv[i] = newArgv[i];
-    return Builtin_FC(shell, &fcCmd, code);
+    return ForwardBuiltinWithFlag(shell, cmd, code, L"fc", L"-l", Builtin_FC);
 }
 
 bool Builtin_R(IShell* shell, CommandAST* cmd, int* code) {
@@ -2595,9 +2566,7 @@ bool Builtin_Env(IShell* shell, CommandAST* cmd, int* code) {
 
     CommandAST subcmd = {0};
     subcmd.argc = cmd->argc - first;
-    for (int i = 0; i < subcmd.argc && i < MAX_ARGS; i++) {
-        subcmd.argv[i] = cmd->argv[first + i];
-    }
+    subcmd.argv = cmd->argv + first;
     int sub_code = 0;
     if (IsBuiltinCommand(&subcmd)) {
         (void)TryExecBuiltin(shell, &subcmd, &sub_code);
@@ -2775,7 +2744,8 @@ bool Builtin_Which(IShell* shell, CommandAST* cmd, int* code) {
         bool found = false;
         wchar_t path[MAX_PATH];
         if (all) {
-            CommandAST dummy = { .argc = 1, .argv = { (wchar_t*)name } };
+            wchar_t* dummyArgv[2] = { (wchar_t*)name, NULL };
+            CommandAST dummy = { .argc = 1, .argv = dummyArgv };
             if (IsBuiltinCommand(&dummy) || Shell_HasFunction(shell, name)) {
                 if (!silent) wprintf(L"%ls: shell built-in command\n", name);
                 found = true;
@@ -2804,7 +2774,8 @@ bool Builtin_Which(IShell* shell, CommandAST* cmd, int* code) {
                 if (!silent) wprintf(L"%ls\n", path);
                 found = true;
             } else {
-                CommandAST dummy = { .argc = 1, .argv = { (wchar_t*)name } };
+                wchar_t* dummyArgv[2] = { (wchar_t*)name, NULL };
+                CommandAST dummy = { .argc = 1, .argv = dummyArgv };
                 if (IsBuiltinCommand(&dummy) || Shell_HasFunction(shell, name)) {
                     if (!silent) wprintf(L"%ls: shell built-in command\n", name);
                     found = true;
@@ -2863,8 +2834,16 @@ bool Builtin_Cat(CommandAST* cmd, int* code) {
         bool is_stdin = (file_count == 0 || wcscmp(cmd->argv[fi], L"-") == 0);
         if (is_stdin) {
             fp = stdin;
+        } else if (Ksh_IsVirtualPath(cmd->argv[fi])) {
+            fp = Ksh_OpenVirtualStream(cmd->argv[fi], L"r");
+            if (!fp) {
+                fwprintf(stderr, L"cat: %ls: No such file or directory\n", cmd->argv[fi]);
+                any_error = true;
+                continue;
+            }
         } else {
-            if (_wfopen_s(&fp, cmd->argv[fi], L"r, ccs=UTF-8") != 0 || !fp) {
+            bool isPipe = (_wcsnicmp(cmd->argv[fi], L"\\\\.\\pipe\\", 9) == 0);
+            if (isPipe || _wfopen_s(&fp, cmd->argv[fi], L"r, ccs=UTF-8") != 0 || !fp) {
                 if (_wfopen_s(&fp, cmd->argv[fi], L"r") != 0 || !fp) {
                     fwprintf(stderr, L"cat: %ls: No such file or directory\n", cmd->argv[fi]);
                     any_error = true;

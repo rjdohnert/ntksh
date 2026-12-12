@@ -3,6 +3,7 @@
 #include <ksh/ksh.h>
 #include <ksh/builtins.h>
 #include <ksh/help.h>
+#include <time.h>
 
 static bool IsCdPathCandidate(const wchar_t* path) {
     if (!*path) return false;
@@ -418,10 +419,10 @@ bool Builtin_Pushd(IShell* shell, CommandAST* cmd, int* code) {
         }
     }
 
+    wchar_t* cdArgv[3] = { L"cd", (wchar_t*)navTarget, NULL };
     CommandAST changeDirectory = { 0 };
     changeDirectory.argc = 2;
-    changeDirectory.argv[0] = L"cd";
-    changeDirectory.argv[1] = (wchar_t*)navTarget;
+    changeDirectory.argv = cdArgv;
     (void)Builtin_CD(shell, &changeDirectory, code);
     if (*code != 0) {
         if (entry->mappedDrive[0]) {
@@ -454,10 +455,10 @@ bool Builtin_Popd(IShell* shell, CommandAST* cmd, int* code) {
         *code = 1;
         return true;
     }
+    wchar_t* cdArgv[3] = { L"cd", entry->path, NULL };
     CommandAST changeDirectory = { 0 };
     changeDirectory.argc = 2;
-    changeDirectory.argv[0] = L"cd";
-    changeDirectory.argv[1] = entry->path;
+    changeDirectory.argv = cdArgv;
     (void)Builtin_CD(shell, &changeDirectory, code);
     if (*code != 0) return true;
 
@@ -753,6 +754,52 @@ bool Builtin_Printf(CommandAST* cmd, int* code) {
                 }
             }
             if (outputError) break;
+            if (format[i] == L'(') {
+                const wchar_t* closeParen = wcschr(format + i + 1, L')');
+                if (closeParen && closeParen[1] == L'T') {
+                    size_t fmtLen = (size_t)(closeParen - (format + i + 1));
+                    wchar_t timeFmt[256];
+                    if (fmtLen >= _countof(timeFmt)) {
+                        outputError = true;
+                        break;
+                    }
+                    if (fmtLen == 0) {
+                        wcscpy_s(timeFmt, _countof(timeFmt), L"%c");
+                    } else {
+                        wcsncpy_s(timeFmt, _countof(timeFmt), format + i + 1, fmtLen);
+                        timeFmt[fmtLen] = L'\0';
+                    }
+                    i = (size_t)(closeParen - format) + 2;
+                    if (argument < cmd->argc) {
+                        consumedArgument = true;
+                        repeat = true;
+                    }
+                    const wchar_t* timeArg = argument < cmd->argc ? cmd->argv[argument++] : L"";
+                    time_t tval = 0;
+                    if (!*timeArg || _wcsicmp(timeArg, L"now") == 0) {
+                        tval = time(NULL);
+                    } else {
+                        wchar_t* tend = NULL;
+                        long long parsedTime = _wcstoi64(timeArg, &tend, 10);
+                        if (tend != timeArg && *tend == L'\0') {
+                            tval = (time_t)parsedTime;
+                        } else {
+                            tval = time(NULL);
+                        }
+                    }
+                    struct tm tmLocal;
+                    if (localtime_s(&tmLocal, &tval) != 0) {
+                        outputError = true;
+                        break;
+                    }
+                    wchar_t timeBuf[512];
+                    if (wcsftime(timeBuf, _countof(timeBuf), timeFmt, &tmLocal) == 0 && fmtLen > 0) {
+                        timeBuf[0] = L'\0';
+                    }
+                    if (fputws(timeBuf, stdout) == WEOF) outputError = true;
+                    continue;
+                }
+            }
             while (wcschr(L"hljztL", format[i]) && format[i]) i++;
             wchar_t conversion = format[i];
             if (!conversion) {
@@ -929,7 +976,9 @@ bool Builtin_Print(IShell* shell, CommandAST* cmd, int* code) {
     bool raw = false;
     bool lineByLine = false;
     bool toCoprocess = false;
+    bool toHistory = false;
     FILE* output = stdout;
+    bool closeOutput = false;
     int index = 1;
     while (index < cmd->argc && cmd->argv[index][0] == L'-' &&
         cmd->argv[index][1] && wcscmp(cmd->argv[index], L"--") != 0) {
@@ -949,13 +998,40 @@ bool Builtin_Print(IShell* shell, CommandAST* cmd, int* code) {
             errno = 0;
             long descriptor = wcstol(numStr, &end, 10);
             if (errno || end == numStr || *end ||
-                (descriptor != 1 && descriptor != 2)) {
+                descriptor < 0 || descriptor > 64) {
                 fwprintf(stderr,
-                    L"ksh: print: only writable descriptors 1 and 2 are available\n");
+                    L"ksh: print: invalid file descriptor '%ls'\n", numStr);
                 *code = 2;
                 return true;
             }
-            output = descriptor == 1 ? stdout : stderr;
+            if (closeOutput) {
+                fclose(output);
+                closeOutput = false;
+            }
+            if (descriptor == 1) output = stdout;
+            else if (descriptor == 2) output = stderr;
+            else {
+                int dupFd = -1;
+                if (shell && descriptor < KSH_FD_COUNT && shell->fdTable[descriptor]) {
+                    HANDLE hDup = NULL;
+                    if (DuplicateHandle(GetCurrentProcess(), shell->fdTable[descriptor],
+                            GetCurrentProcess(), &hDup, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+                        dupFd = _open_osfhandle((intptr_t)hDup, 0);
+                        if (dupFd < 0) CloseHandle(hDup);
+                    }
+                } else {
+                    dupFd = _dup((int)descriptor);
+                }
+                if (dupFd < 0 || (output = _wfdopen(dupFd, L"w")) == NULL) {
+                    if (dupFd >= 0) _close(dupFd);
+                    fwprintf(stderr,
+                        L"ksh: print: cannot write to file descriptor %ld\n", descriptor);
+                    *code = 1;
+                    return true;
+                }
+                _setmode(_fileno(output), _O_U8TEXT);
+                closeOutput = true;
+            }
             index++;
             continue;
         }
@@ -973,12 +1049,18 @@ bool Builtin_Print(IShell* shell, CommandAST* cmd, int* code) {
             }
             CommandAST formatted = { 0 };
             formatted.argc = cmd->argc - index;
-            formatted.argv[0] = cmd->argv[0];
+            wchar_t** fmtArgv = (wchar_t**)malloc((size_t)(formatted.argc + 1) * sizeof(wchar_t*));
+            if (!fmtArgv) { *code = 1; return true; }
+            fmtArgv[0] = cmd->argv[0];
             for (int argument = index + 1;
                 argument < cmd->argc; ++argument)
-                formatted.argv[argument - index] = cmd->argv[argument];
+                fmtArgv[argument - index] = cmd->argv[argument];
+            fmtArgv[formatted.argc] = NULL;
+            formatted.argv = fmtArgv;
             (void)shell;
-            return Builtin_Printf(&formatted, code);
+            bool res = Builtin_Printf(&formatted, code);
+            free(fmtArgv);
+            return res;
         }
         bool valid = true;
         for (const wchar_t* current = option; *current; ++current) {
@@ -986,12 +1068,7 @@ bool Builtin_Print(IShell* shell, CommandAST* cmd, int* code) {
             else if (*current == L'r' || *current == L'R') raw = true;
             else if (*current == L'l') lineByLine = true;
             else if (*current == L'p') toCoprocess = true;
-            else if (*current == L's') {
-                fwprintf(stderr,
-                    L"ksh: print: -s requires history support, which is not available\n");
-                *code = 2;
-                return true;
-            } else {
+            else if (*current == L's') toHistory = true; else {
                 valid = false;
                 break;
             }
@@ -1000,6 +1077,25 @@ bool Builtin_Print(IShell* shell, CommandAST* cmd, int* code) {
         index++;
     }
     if (index < cmd->argc && wcscmp(cmd->argv[index], L"--") == 0) index++;
+    if (toHistory) {
+        size_t hCap = 2;
+        for (int a = index; a < cmd->argc; ++a) hCap += wcslen(cmd->argv[a]) + 1;
+        wchar_t* hBuf = (wchar_t*)malloc(hCap * sizeof(wchar_t));
+        if (!hBuf) { *code = 1; return true; }
+        hBuf[0] = L'\0';
+        size_t hLen = 0;
+        for (int argument = index; argument < cmd->argc; ++argument) {
+            if (argument > index) hBuf[hLen++] = L' ';
+            size_t al = wcslen(cmd->argv[argument]);
+            wmemcpy(hBuf + hLen, cmd->argv[argument], al);
+            hLen += al;
+        }
+        hBuf[hLen] = L'\0';
+        if (hLen > 0) History_Add(hBuf);
+        free(hBuf);
+        *code = 0;
+        return true;
+    }
     if (toCoprocess) {
         if (!shell || !shell->coproc_active || !shell->coproc_in_write) {
             fwprintf(stderr, L"ksh: print: -p requires active coprocess/history support\n");
@@ -1047,25 +1143,31 @@ bool Builtin_Print(IShell* shell, CommandAST* cmd, int* code) {
         }
         if (raw) {
             if (fputws(cmd->argv[argument], output) == WEOF) {
+                if (closeOutput) fclose(output);
                 *code = 1;
                 return true;
             }
         } else if (!PrintShellEscapes(output, cmd->argv[argument],
                 &stopOutput)) {
+            if (closeOutput) fclose(output);
             *code = 1;
             return true;
         }
         if (lineByLine && fputwc(L'\n', output) == WEOF) {
+            if (closeOutput) fclose(output);
             *code = 1;
             return true;
         }
     }
     if (!lineByLine && !noNewline && !stopOutput && fputwc(L'\n', output) == WEOF) {
+        if (closeOutput) fclose(output);
         *code = 1;
         return true;
     }
     fflush(output);
-    *code = ferror(output) ? 1 : 0;
+    int printErr = ferror(output);
+    if (closeOutput) fclose(output);
+    *code = printErr ? 1 : 0;
     return true;
 }
 
@@ -1153,7 +1255,8 @@ bool FindCommandPath(const wchar_t* name, wchar_t* path,
 static bool DescribeCommand(const wchar_t* name, bool pathOnly,
     bool verbose) {
     wchar_t path[MAX_PATH];
-    bool builtin = IsBuiltinCommand(&(CommandAST){.argc = 1, .argv = {(wchar_t*)name}});
+    wchar_t* probeArgv[2] = { (wchar_t*)name, NULL };
+    bool builtin = IsBuiltinCommand(&(CommandAST){.argc = 1, .argv = probeArgv});
     bool foundPath = FindCommandPath(name, path,
         sizeof(path) / sizeof(path[0]));
     if (pathOnly) {
@@ -1230,9 +1333,7 @@ bool Builtin_Exec(IShell* shell, CommandAST* cmd, int* code) {
     }
     CommandAST child = { 0 };
     child.argc = cmd->argc - 1;
-    for (int i = 0; i < child.argc; ++i)
-        child.argv[i] = cmd->argv[i + 1];
-    child.argv[child.argc] = NULL;
+    child.argv = cmd->argv + 1;
     child.in_redirect = cmd->in_redirect;
     child.out_redirect = cmd->out_redirect;
     child.err_redirect = cmd->err_redirect;
@@ -1417,9 +1518,8 @@ bool Builtin_Command(IShell* shell, CommandAST* cmd, int* code) {
 
     CommandAST delegated = *cmd;
     delegated.argc = cmd->argc - first;
-    for (int i = 0; i < delegated.argc; ++i)
-        delegated.argv[i] = cmd->argv[first + i];
-    delegated.argv[delegated.argc] = NULL;
+    delegated.argv = cmd->argv + first;
+    delegated.argv_owned = false;
     if (IsBuiltinCommand(&delegated)) {
         (void)TryExecBuiltin(shell, &delegated, code);
     } else {
@@ -2215,14 +2315,57 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
                 return true;
             }
             if (equal) {
-                if (array->associative) {
+                if (equal[1] == L'(') {
+                    Env_ArrayClear(array);
+                    size_t idxCounter = 0;
+                    const wchar_t* tok = equal + 2;
+                    bool doneParen = false;
+                    while (!doneParen) {
+                        if (*tok) {
+                            size_t tlen = wcslen(tok);
+                            if (tlen > 0 && tok[tlen - 1] == L')') {
+                                tlen--;
+                                doneParen = true;
+                            }
+                            if (tlen > 0) {
+                                wchar_t elem[MAX_LINE_LEN];
+                                if (tlen >= _countof(elem)) tlen = _countof(elem) - 1;
+                                wcsncpy_s(elem, _countof(elem), tok, tlen);
+                                elem[tlen] = L'\0';
+                                const wchar_t* eql = wcschr(elem, L'=');
+                                if (elem[0] == L'[' && eql && eql > elem + 1 && eql[-1] == L']') {
+                                    size_t klen = (size_t)(eql - 1 - (elem + 1));
+                                    wchar_t kbuf[256];
+                                    if (klen >= _countof(kbuf)) klen = _countof(kbuf) - 1;
+                                    wcsncpy_s(kbuf, _countof(kbuf), elem + 1, klen);
+                                    kbuf[klen] = L'\0';
+                                    if (klen >= 2 && ((kbuf[0] == L'\'' && kbuf[klen - 1] == L'\'') ||
+                                                      (kbuf[0] == L'"' && kbuf[klen - 1] == L'"'))) {
+                                        kbuf[klen - 1] = L'\0';
+                                        memmove(kbuf, kbuf + 1, (klen - 1) * sizeof(wchar_t));
+                                    }
+                                    Env_ArraySet(array, kbuf, eql + 1);
+                                } else if (array->associative) {
+                                    fwprintf(stderr,
+                                        L"ksh: typeset: associative array elements must be [key]=value\n");
+                                    free(key);
+                                    *code = 2;
+                                    return true;
+                                } else {
+                                    Env_ArraySetIndex(array, idxCounter++, elem);
+                                }
+                            }
+                        }
+                        if (doneParen || i + 1 >= cmd->argc) break;
+                        tok = cmd->argv[++i];
+                    }
+                } else if (array->associative) {
                     fwprintf(stderr,
-                        L"ksh: typeset: associative array initialization requires set -A\n");
+                        L"ksh: typeset: associative array initialization requires [key]=value\n");
                     free(key);
                     *code = 2;
                     return true;
-                }
-                if (!Env_ArraySetIndex(array, 0, equal + 1)) {
+                } else if (!Env_ArraySetIndex(array, 0, equal + 1)) {
                     fwprintf(stderr, L"ksh: typeset: cannot assign array '%ls'\n",
                         key);
                     free(key);
@@ -2234,7 +2377,7 @@ bool Builtin_Typeset(IShell* shell, CommandAST* cmd, int* code) {
             continue;
         }
         EnvEntry* entry = NULL;
-        if (shell->functionDepth > 0 && shell->localScope) {
+        if (shell->functionDepth > 0 && shell->localScope && shell->currentFunctionIsKshStyle) {
             if (!Shell_AddLocal(shell, key, equal ? equal + 1 : L"")) {
                 fwprintf(stderr, L"ksh: typeset: cannot create local '%ls'\n", key);
                 free(key);
@@ -3152,6 +3295,103 @@ bool Builtin_Getopts(IShell* shell, CommandAST* cmd, int* code) {
             *code = 1;
         }
         return true;
+    }
+
+    if (argument && argument[0] == L'-' && argument[1] == L'-' && argument[2] != L'\0') {
+        const wchar_t* eq = wcschr(argument + 2, L'=');
+        size_t longLen = eq ? (size_t)(eq - (argument + 2)) : wcslen(argument + 2);
+        wchar_t longName[128];
+        if (longLen >= _countof(longName)) longLen = _countof(longName) - 1;
+        wcsncpy_s(longName, _countof(longName), argument + 2, longLen);
+        longName[longLen] = L'\0';
+
+        bool silentErrors = optionString[0] == L':';
+        wchar_t matchedShort = L'\0';
+        bool matchedReqArg = false;
+        bool foundLong = false;
+        for (const wchar_t* p = optionString; *p; p++) {
+            if (*p == L'(') {
+                const wchar_t* cp = wcschr(p + 1, L')');
+                if (!cp) break;
+                size_t specLen = (size_t)(cp - (p + 1));
+                bool specColon = (specLen > 0 && cp[-1] == L':');
+                size_t cmpLen = specColon ? specLen - 1 : specLen;
+                if (cmpLen == longLen && wcsncmp(p + 1, longName, cmpLen) == 0) {
+                    foundLong = true;
+                    const wchar_t* prev = p - 1;
+                    bool prevColon = (prev >= optionString && *prev == L':');
+                    if (prevColon) prev--;
+                    if (prev >= optionString && *prev != L')' && *prev != L':') {
+                        matchedShort = *prev;
+                    }
+                    matchedReqArg = prevColon || specColon || (cp[1] == L':');
+                    break;
+                }
+                p = cp;
+            }
+        }
+
+        shell->getoptsOffset = 1;
+        if (!foundLong) {
+            optind++;
+            if (!silentErrors)
+                fwprintf(stderr, L"ksh: getopts: illegal option -- --%ls\n", longName);
+            wchar_t optindBuffer[24];
+            swprintf_s(optindBuffer, _countof(optindBuffer), L"%ld", optind);
+            bool ok = shell->env->Set(shell->env, L"OPTIND", optindBuffer) &&
+                shell->env->Set(shell->env, variableName, L"?") &&
+                shell->env->Set(shell->env, L"OPTARG", longName);
+            *code = ok ? 0 : 1;
+            return true;
+        }
+
+        wchar_t optOut[128];
+        if (matchedShort) {
+            optOut[0] = matchedShort;
+            optOut[1] = L'\0';
+        } else {
+            wcscpy_s(optOut, _countof(optOut), longName);
+        }
+
+        if (matchedReqArg) {
+            const wchar_t* argVal = NULL;
+            if (eq) {
+                argVal = eq + 1;
+                optind++;
+            } else if (argumentIndex + 1 < argumentCount) {
+                argVal = arguments[argumentIndex + 1];
+                optind += 2;
+            } else {
+                optind++;
+                if (!silentErrors)
+                    fwprintf(stderr, L"ksh: getopts: option requires an argument -- --%ls\n", longName);
+                wchar_t res[2] = { silentErrors ? L':' : L'?', L'\0' };
+                wchar_t optindBuffer[24];
+                swprintf_s(optindBuffer, _countof(optindBuffer), L"%ld", optind);
+                bool ok = shell->env->Set(shell->env, L"OPTIND", optindBuffer) &&
+                    shell->env->Set(shell->env, variableName, res) &&
+                    (silentErrors ? shell->env->Set(shell->env, L"OPTARG", optOut) :
+                                    shell->env->Unset(shell->env, L"OPTARG"));
+                *code = ok ? 0 : 1;
+                return true;
+            }
+            wchar_t optindBuffer[24];
+            swprintf_s(optindBuffer, _countof(optindBuffer), L"%ld", optind);
+            bool ok = shell->env->Set(shell->env, L"OPTIND", optindBuffer) &&
+                shell->env->Set(shell->env, variableName, optOut) &&
+                shell->env->Set(shell->env, L"OPTARG", argVal);
+            *code = ok ? 0 : 1;
+            return true;
+        } else {
+            optind++;
+            wchar_t optindBuffer[24];
+            swprintf_s(optindBuffer, _countof(optindBuffer), L"%ld", optind);
+            bool ok = shell->env->Set(shell->env, L"OPTIND", optindBuffer) &&
+                shell->env->Set(shell->env, variableName, optOut) &&
+                shell->env->Unset(shell->env, L"OPTARG");
+            *code = ok ? 0 : 1;
+            return true;
+        }
     }
 
     size_t optionOffset = (size_t)shell->getoptsOffset;

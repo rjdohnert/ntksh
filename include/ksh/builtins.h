@@ -55,7 +55,7 @@ bool Builtin_Nameref(IShell* shell, CommandAST* cmd, int* code);
 bool Builtin_Version(CommandAST* cmd, int* code);
 
 /* Test builtins */
-bool Builtin_Test(CommandAST* cmd, int* code);
+bool Builtin_Test(IShell* shell, CommandAST* cmd, int* code);
 
 /* Text builtins */
 bool Builtin_Cat(CommandAST* cmd, int* code);
@@ -104,6 +104,7 @@ bool RegexSearch(RegexProg* prog, const wchar_t* text, size_t len, size_t from, 
 
 /* Search and stream-editing builtins */
 bool GrepRegexMatch(const wchar_t* re, const wchar_t* text, bool ignore_case, bool word, bool exact, int* out_offset, int* out_len);
+bool GrepRegexMatchGroups(const wchar_t* re, const wchar_t* text, RegexMatch* out_match);
 bool Builtin_Grep(CommandAST* cmd, int* code);
 bool Builtin_Sed(CommandAST* cmd, int* code);
 bool Builtin_Awk(CommandAST* cmd, int* code);
@@ -171,6 +172,7 @@ bool Builtin_Systeminfo(CommandAST* cmd, int* code);
 bool Builtin_Pause(CommandAST* cmd, int* code);
 bool Builtin_Suspend(CommandAST* cmd, int* code);
 bool Builtin_Jobs(IShell* shell, CommandAST* cmd, int* code);
+bool Builtin_Fork(IShell* shell, CommandAST* cmd, int* code);
 bool Builtin_Bg(IShell* shell, CommandAST* cmd, int* code);
 bool Builtin_Fg(IShell* shell, CommandAST* cmd, int* code);
 bool Builtin_Wait(IShell* shell, CommandAST* cmd, int* code);

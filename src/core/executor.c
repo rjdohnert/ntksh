@@ -105,6 +105,9 @@ int OpenWideDescriptor(const wchar_t* path, int flags, int mode) {
     if (_wcsnicmp(path, L"/dev/tcp/", 9) == 0 || _wcsnicmp(path, L"/dev/udp/", 9) == 0) {
         return OpenDevSocketDescriptor(path, flags);
     }
+    if (Ksh_IsVirtualPath(path)) {
+        return Ksh_OpenVirtualFd(path, flags);
+    }
     if (_wcsicmp(path, L"/dev/null") == 0 || _wcsicmp(path, L"nul") == 0) {
         path = L"NUL";
     }
@@ -315,6 +318,45 @@ int ExecuteBuiltinWithRedirections(IShell* shell, CommandAST* cmd,
         status = 0;
     } else {
         status = TryExecBuiltin(shell, cmd, outCode) ? 0 : 1;
+        if (status != 0 && cmd->argv[0] && !wcschr(cmd->argv[0], L'/') &&
+            !wcschr(cmd->argv[0], L'\\') && IsValidIdentifier(cmd->argv[0])) {
+            const wchar_t* fpath = shell->env->Get(shell->env, L"FPATH");
+            if (fpath && *fpath) {
+                wchar_t fpathCopy[MAX_LINE_LEN];
+                wcsncpy_s(fpathCopy, _countof(fpathCopy), fpath, _TRUNCATE);
+                wchar_t sep = wcschr(fpathCopy, L';') ? L';' : L':';
+                wchar_t* cur = fpathCopy;
+                while (cur && *cur) {
+                    wchar_t* next = wcschr(cur, sep);
+                    /* On Windows, don't split on drive-letter colon like C:\... */
+                    if (sep == L':' && next && next == cur + 1 && iswalpha(cur[0])) {
+                        next = wcschr(next + 1, sep);
+                    }
+                    if (next) *next++ = L'\0';
+                    if (*cur) {
+                        wchar_t cand[KSH_PATH_MAX];
+                        static const wchar_t* const exts[] = { L"", L".ksh" };
+                        bool loaded = false;
+                        for (size_t e = 0; e < _countof(exts); e++) {
+                            if (swprintf_s(cand, _countof(cand), L"%ls\\%ls%ls", cur, cmd->argv[0], exts[e]) >= 0) {
+                                DWORD attr = GetFileAttributesW(cand);
+                                if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                                    shell->RunScript(shell, cand);
+                                    if (Shell_HasFunction(shell, cmd->argv[0])) {
+                                        *outCode = Shell_InvokeFunction(shell, cmd);
+                                        status = 0;
+                                        loaded = true;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        if (loaded) break;
+                    }
+                    cur = next;
+                }
+            }
+        }
     }
 
 cleanup:
@@ -391,9 +433,30 @@ static void ProcessCompoundToken(IShell* shell, ShellArray* array, size_t* arrId
     if (subeq) {
         const wchar_t* cleanEq = wcschr(cleanTok, L'=');
         if (cleanEq && cleanEq > cleanTok) {
-            wchar_t compKey[512];
-            swprintf_s(compKey, _countof(compKey), L"%ls.%.*ls", prefixStack[*prefixTop], (int)(cleanEq - cleanTok), cleanTok);
-            shell->env->Set(shell->env, compKey, cleanEq + 1);
+            if (cleanTok[0] == L'[' && cleanEq[-1] == L']') {
+                size_t klen = (size_t)(cleanEq - 1 - (cleanTok + 1));
+                wchar_t subKey[256];
+                if (klen >= _countof(subKey)) klen = _countof(subKey) - 1;
+                wcsncpy_s(subKey, _countof(subKey), cleanTok + 1, klen);
+                /* Strip surrounding single/double quotes on associative key if present */
+                if (klen >= 2 && ((subKey[0] == L'\'' && subKey[klen - 1] == L'\'') ||
+                                  (subKey[0] == L'"' && subKey[klen - 1] == L'"'))) {
+                    subKey[klen - 1] = L'\0';
+                    memmove(subKey, subKey + 1, (klen - 1) * sizeof(wchar_t));
+                }
+                Env_ArraySet(array, subKey, cleanEq + 1);
+                if (!array->associative) {
+                    wchar_t* endp = NULL;
+                    unsigned long long idxVal = wcstoull(subKey, &endp, 10);
+                    if (endp != subKey && *endp == L'\0') {
+                        *arrIdx = (size_t)idxVal + 1;
+                    }
+                }
+            } else {
+                wchar_t compKey[512];
+                swprintf_s(compKey, _countof(compKey), L"%ls.%.*ls", prefixStack[*prefixTop], (int)(cleanEq - cleanTok), cleanTok);
+                shell->env->Set(shell->env, compKey, cleanEq + 1);
+            }
         }
     } else if (cleanTok[0]) {
         Env_ArraySetIndex(array, (*arrIdx)++, cleanTok);
@@ -430,11 +493,12 @@ static bool Shell_CopyCompound(IShell* shell, const wchar_t* dstName, const wcha
 static bool TryExecuteAssignment(IShell* shell, CommandAST* cmd, int* out_code) {
     if (!cmd || cmd->argc == 0) return false;
 
-    /* 1. Array & Compound initialization: NAME=(...) */
+    /* 1. Array & Compound initialization: NAME=(...) or NAME+=(...) */
     const wchar_t* first = cmd->argv[0];
     const wchar_t* eq = wcschr(first, L'=');
     if (eq && *(eq + 1) == L'(') {
-        size_t nameLen = (size_t)(eq - first);
+        bool isAppend = (eq > first && eq[-1] == L'+');
+        size_t nameLen = (size_t)((isAppend ? eq - 1 : eq) - first);
         if (nameLen == 0 || nameLen >= 256) return false;
         wchar_t name[256];
         wcsncpy_s(name, 256, first, nameLen);
@@ -451,13 +515,23 @@ static bool TryExecuteAssignment(IShell* shell, CommandAST* cmd, int* out_code) 
         ShellArray* array = Env_FindArray(shell->env, brk ? baseIdent : name);
         if (!array) array = Env_CreateArray(shell->env, brk ? baseIdent : name, false);
         if (!array) { *out_code = 1; return true; }
-        if (!brk) Env_ArrayClear(array);
+        if (!brk && !isAppend) Env_ArrayClear(array);
 
         wchar_t prefixStack[16][256];
         int prefixTop = 0;
         wcsncpy_s(prefixStack[0], 256, name, _TRUNCATE);
 
         size_t arrIdx = 0;
+        if (isAppend && !array->associative) {
+            for (ArrayElement* el = array->elements; el; el = el->next) {
+                wchar_t* endp = NULL;
+                unsigned long long idxVal = wcstoull(el->key, &endp, 10);
+                if (endp != el->key && *endp == L'\0' && (size_t)idxVal + 1 > arrIdx) {
+                    arrIdx = (size_t)idxVal + 1;
+                }
+            }
+            if (arrIdx == 0 && array->count > 0) arrIdx = array->count;
+        }
         const wchar_t* afterOpen = eq + 2;
         if (*afterOpen) {
             ProcessCompoundToken(shell, array, &arrIdx, prefixStack, &prefixTop, afterOpen);
@@ -483,7 +557,8 @@ static bool TryExecuteAssignment(IShell* shell, CommandAST* cmd, int* out_code) 
             break;
         }
         const wchar_t* bracket = wcschr(arg, L'[');
-        size_t identLen = (bracket && bracket < e) ? (size_t)(bracket - arg) : (size_t)(e - arg);
+        const wchar_t* identEnd = (e > arg && e[-1] == L'+') ? (e - 1) : e;
+        size_t identLen = (bracket && bracket < identEnd) ? (size_t)(bracket - arg) : (size_t)(identEnd - arg);
         if (identLen == 0 || identLen >= 256) {
             allAssignments = false;
             break;
@@ -514,6 +589,9 @@ static bool TryExecuteAssignment(IShell* shell, CommandAST* cmd, int* out_code) 
             wchar_t firstIdx[128] = {0};
             bool hasFirst = false;
 
+            ShellArray* existingArr = Env_FindArray(shell->env, baseName);
+            bool isAssoc = existingArr && existingArr->associative;
+
             while (p < e) {
                 if (*p == L'[') {
                     const wchar_t* cb = wcschr(p, L']');
@@ -526,7 +604,7 @@ static bool TryExecuteAssignment(IShell* shell, CommandAST* cmd, int* out_code) 
                     if (idxStr[0] == L'$') {
                         const wchar_t* v = shell->env->Get(shell->env, idxStr + 1);
                         if (v) resIdx = v;
-                    } else if (!iswdigit(idxStr[0])) {
+                    } else if (!isAssoc && !iswdigit(idxStr[0])) {
                         const wchar_t* v = shell->env->Get(shell->env, idxStr);
                         if (v) resIdx = v;
                     }
@@ -569,14 +647,37 @@ static bool TryExecuteAssignment(IShell* shell, CommandAST* cmd, int* out_code) 
             continue;
         }
 
-        size_t nameLen = (size_t)(e - arg);
+        bool isScalarAppend = (e > arg && e[-1] == L'+');
+        size_t nameLen = (size_t)((isScalarAppend ? e - 1 : e) - arg);
         wchar_t name[256];
         wcsncpy_s(name, 256, arg, nameLen);
         const wchar_t* rval = e + 1;
-        if (IsValidIdentifier(rval)) {
-            Shell_CopyCompound(shell, name, rval);
+        if (isScalarAppend) {
+            const wchar_t* oldVal = shell->env->Get(shell->env, name);
+            EnvEntry* ent = Env_FindEntry(shell->env, name);
+            if (ent && ent->integer) {
+                long long a = oldVal ? _wcstoi64(oldVal, NULL, 10) : 0;
+                long long b = _wcstoi64(rval, NULL, 10);
+                wchar_t sumBuf[64];
+                swprintf_s(sumBuf, _countof(sumBuf), L"%lld", a + b);
+                shell->env->Set(shell->env, name, sumBuf);
+            } else {
+                size_t olen = oldVal ? wcslen(oldVal) : 0;
+                size_t rlen = wcslen(rval);
+                wchar_t* joined = (wchar_t*)malloc((olen + rlen + 1) * sizeof(wchar_t));
+                if (joined) {
+                    if (olen) memcpy(joined, oldVal, olen * sizeof(wchar_t));
+                    memcpy(joined + olen, rval, (rlen + 1) * sizeof(wchar_t));
+                    shell->env->Set(shell->env, name, joined);
+                    free(joined);
+                }
+            }
+        } else {
+            if (IsValidIdentifier(rval)) {
+                Shell_CopyCompound(shell, name, rval);
+            }
+            shell->env->Set(shell->env, name, rval);
         }
-        shell->env->Set(shell->env, name, rval);
     }
 
     *out_code = 0;
@@ -586,6 +687,84 @@ static bool TryExecuteAssignment(IShell* shell, CommandAST* cmd, int* out_code) 
 /* ========================================================================= */
 /*                   Process & Pipeline Spawning Engine                      */
 /* ========================================================================= */
+
+static wchar_t* BuildShebangCommandLine(const CommandAST* cmd, KshShebangInfo* outSb) {
+    if (!cmd || cmd->argc == 0 || !cmd->argv[0]) return NULL;
+    wchar_t resolved[MAX_PATH];
+    const wchar_t* targetPath = cmd->argv[0];
+    if (Ksh_GetFileAttributes(targetPath) == INVALID_FILE_ATTRIBUTES) {
+        if (SearchPathW(NULL, cmd->argv[0], NULL, _countof(resolved), resolved, NULL) > 0) {
+            targetPath = resolved;
+        } else {
+            return NULL;
+        }
+    }
+    if (!Ksh_InspectFileShebang(targetPath, outSb) || !outSb->isShebang) {
+        return NULL;
+    }
+
+    wchar_t selfExe[MAX_PATH * 2];
+    DWORD exeLen = GetModuleFileNameW(NULL, selfExe, (DWORD)_countof(selfExe));
+    wchar_t interpPath[MAX_PATH];
+    bool useSelf = outSb->isNativeShell;
+    bool useSelfCmd = false;
+
+    if (!useSelf) {
+        if (Ksh_GetFileAttributes(outSb->interp) != INVALID_FILE_ATTRIBUTES) {
+            wcsncpy_s(interpPath, _countof(interpPath), outSb->interp, _TRUNCATE);
+        } else if (SearchPathW(NULL, outSb->interp, L".exe", _countof(interpPath), interpPath, NULL) == 0 &&
+                   SearchPathW(NULL, outSb->interp, L".cmd", _countof(interpPath), interpPath, NULL) == 0 &&
+                   SearchPathW(NULL, outSb->interp, L".bat", _countof(interpPath), interpPath, NULL) == 0) {
+            wchar_t* probeArgv[2] = { outSb->interp, NULL };
+            CommandAST probe = { .argc = 1, .argv = probeArgv };
+            if (IsBuiltinCommand(&probe) && exeLen > 0 && exeLen < _countof(selfExe)) {
+                useSelfCmd = true;
+            } else {
+                wcsncpy_s(interpPath, _countof(interpPath), outSb->interp, _TRUNCATE);
+            }
+        }
+    }
+
+    int extra = 3 + cmd->argc;
+    wchar_t** argv = (wchar_t**)calloc((size_t)extra, sizeof(wchar_t*));
+    if (!argv) { Ksh_FreeShebangInfo(outSb); return NULL; }
+
+    int argc = 0;
+    wchar_t* innerCmd = NULL;
+    if (useSelfCmd) {
+        wchar_t** innerArgv = (wchar_t**)calloc((size_t)extra, sizeof(wchar_t*));
+        if (innerArgv) {
+            int iac = 0;
+            innerArgv[iac++] = outSb->interp;
+            if (outSb->arg && *outSb->arg) innerArgv[iac++] = outSb->arg;
+            innerArgv[iac++] = (wchar_t*)targetPath;
+            for (int i = 1; i < cmd->argc; i++) innerArgv[iac++] = cmd->argv[i];
+            innerCmd = BuildWin32CommandLine(innerArgv, iac);
+            free(innerArgv);
+        }
+        if (innerCmd) {
+            argv[argc++] = selfExe;
+            argv[argc++] = L"-c";
+            argv[argc++] = innerCmd;
+        }
+    } else if (useSelf && exeLen > 0 && exeLen < _countof(selfExe)) {
+        argv[argc++] = selfExe;
+        if (outSb->arg && *outSb->arg) argv[argc++] = outSb->arg;
+        argv[argc++] = (wchar_t*)targetPath;
+        for (int i = 1; i < cmd->argc; i++) argv[argc++] = cmd->argv[i];
+    } else {
+        argv[argc++] = interpPath;
+        if (outSb->arg && *outSb->arg) argv[argc++] = outSb->arg;
+        argv[argc++] = (wchar_t*)targetPath;
+        for (int i = 1; i < cmd->argc; i++) argv[argc++] = cmd->argv[i];
+    }
+
+    wchar_t* cmdline = argc > 0 ? BuildWin32CommandLine(argv, argc) : NULL;
+    free(innerCmd);
+    free(argv);
+    if (!cmdline) Ksh_FreeShebangInfo(outSb);
+    return cmdline;
+}
 
 static int ExecuteSingleCommandCore(IShell* shell, CommandAST* cmd, HANDLE hIn, HANDLE hOut) {
     if (!cmd) return 0;
@@ -609,7 +788,8 @@ static int ExecuteSingleCommandCore(IShell* shell, CommandAST* cmd, HANDLE hIn, 
     if (_wcsicmp(cmd->argv[0], L"/usr/bin/env") == 0 && cmd->argc > 1) {
         CommandAST shifted = *cmd;
         shifted.argc--;
-        for (int a = 0; a < shifted.argc; a++) shifted.argv[a] = cmd->argv[a + 1];
+        shifted.argv = cmd->argv + 1;
+        shifted.argv_owned = false;
         return ExecuteSingleCommandCore(shell, &shifted, hIn, hOut);
     }
     if (_wcsicmp(cmd->argv[0], L"/bin/sh") == 0 || _wcsicmp(cmd->argv[0], L"/bin/ksh") == 0 ||
@@ -676,32 +856,34 @@ static int ExecuteSingleCommandCore(IShell* shell, CommandAST* cmd, HANDLE hIn, 
         wchar_t hookFn[256];
         swprintf_s(hookFn, _countof(hookFn), L"%ls.create", instName);
         if (Shell_HasFunction(shell, hookFn)) {
+            wchar_t* hArgv[2] = { hookFn, NULL };
             CommandAST hookCmd = {0};
             hookCmd.argc = 1;
-            hookCmd.argv[0] = hookFn;
+            hookCmd.argv = hArgv;
             Shell_InvokeFunction(shell, &hookCmd);
         } else {
             swprintf_s(hookFn, _countof(hookFn), L"%ls.init", instName);
             if (Shell_HasFunction(shell, hookFn)) {
+                wchar_t* hArgv[2] = { hookFn, NULL };
                 CommandAST hookCmd = {0};
                 hookCmd.argc = 1;
-                hookCmd.argv[0] = hookFn;
+                hookCmd.argv = hArgv;
                 Shell_InvokeFunction(shell, &hookCmd);
             } else {
                 swprintf_s(hookFn, _countof(hookFn), L"%ls.create", typeDef->name);
                 if (Shell_HasFunction(shell, hookFn)) {
+                    wchar_t* hArgv[3] = { hookFn, instName, NULL };
                     CommandAST hookCmd = {0};
                     hookCmd.argc = 2;
-                    hookCmd.argv[0] = hookFn;
-                    hookCmd.argv[1] = instName;
+                    hookCmd.argv = hArgv;
                     Shell_InvokeFunction(shell, &hookCmd);
                 } else {
                     swprintf_s(hookFn, _countof(hookFn), L"%ls.init", typeDef->name);
                     if (Shell_HasFunction(shell, hookFn)) {
+                        wchar_t* hArgv[3] = { hookFn, instName, NULL };
                         CommandAST hookCmd = {0};
                         hookCmd.argc = 2;
-                        hookCmd.argv[0] = hookFn;
-                        hookCmd.argv[1] = instName;
+                        hookCmd.argv = hArgv;
                         Shell_InvokeFunction(shell, &hookCmd);
                     }
                 }
@@ -829,6 +1011,15 @@ static int ExecuteSingleCommandCore(IShell* shell, CommandAST* cmd, HANDLE hIn, 
     DWORD creationFlags = (shell && shell->monitor) ? CREATE_NEW_PROCESS_GROUP : 0;
     DWORD exit_code = 127;
     BOOL procCreated = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, creationFlags, NULL, NULL, &si, &pi);
+    if (!procCreated && GetLastError() == ERROR_BAD_EXE_FORMAT) {
+        KshShebangInfo sb;
+        wchar_t* sbCmdline = BuildShebangCommandLine(cmd, &sb);
+        if (sbCmdline) {
+            procCreated = CreateProcessW(NULL, sbCmdline, NULL, NULL, TRUE, creationFlags, NULL, NULL, &si, &pi);
+            free(sbCmdline);
+            Ksh_FreeShebangInfo(&sb);
+        }
+    }
     for (int fdIdx = 3; fdIdx < KSH_FD_COUNT; fdIdx++) {
         if (shell && shell->fdTable[fdIdx]) {
             wchar_t fdVar[32];
@@ -850,9 +1041,9 @@ static int ExecuteSingleCommandCore(IShell* shell, CommandAST* cmd, HANDLE hIn, 
         g_foreground_process = NULL;
         if (exit_code != 130) {
             GetExitCodeProcess(pi.hProcess, &exit_code);
-            if (exit_code == 0xC000014B || exit_code == 109) {
-                exit_code = 141; /* SIGPIPE */
-                if (shell) Shell_FireTrap(shell, L"PIPE");
+            exit_code = (DWORD)Ksh_MapWin32ExitCode(exit_code);
+            if (exit_code == 141 && shell) {
+                Shell_FireTrap(shell, L"PIPE");
             }
         }
         CloseHandle(pi.hProcess);
@@ -1172,6 +1363,15 @@ static bool SpawnPipelineStageProcess(IShell* shell, CommandAST* cmd,
     if (hIn) SetHandleInformation(hIn, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     if (hOut) SetHandleInformation(hOut, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     BOOL procCreated = CreateProcessW(NULL, cmdline, NULL, NULL, TRUE, creationFlags, NULL, NULL, &si, &pi);
+    if (!procCreated && GetLastError() == ERROR_BAD_EXE_FORMAT) {
+        KshShebangInfo sb;
+        wchar_t* sbCmdline = BuildShebangCommandLine(cmd, &sb);
+        if (sbCmdline) {
+            procCreated = CreateProcessW(NULL, sbCmdline, NULL, NULL, TRUE, creationFlags, NULL, NULL, &si, &pi);
+            free(sbCmdline);
+            Ksh_FreeShebangInfo(&sb);
+        }
+    }
     if (hIn) SetHandleInformation(hIn, HANDLE_FLAG_INHERIT, 0);
     if (hOut) SetHandleInformation(hOut, HANDLE_FLAG_INHERIT, 0);
     free(cmdline);
@@ -1302,7 +1502,7 @@ static int Executor_Execute(IExecutor* self, CommandAST* ast) {
         for (int i = 0; i < childCount; i++) {
             DWORD ec = 0;
             GetExitCodeProcess(hChildProcs[i], &ec);
-            if (ec == 0xC000014B || ec == 109) ec = 141; /* SIGPIPE */
+            ec = (DWORD)Ksh_MapWin32ExitCode(ec);
             if (!lastIsBuiltin && i == childCount - 1) {
                 last_exit_code = (int)ec;
             }

@@ -118,6 +118,10 @@ void KshStream_Close(KshStreamBuffer* stream);
 /* ========================================================================= */
 bool Ksh_IsExtendedPath(const wchar_t* path);
 bool Ksh_IsDevicePath(const wchar_t* path);
+bool Ksh_IsVirtualPath(const wchar_t* path);
+int Ksh_OpenVirtualFd(const wchar_t* path, int flags);
+FILE* Ksh_OpenVirtualStream(const wchar_t* path, const wchar_t* mode);
+int Ksh_MapWin32ExitCode(DWORD ec);
 wchar_t* Ksh_ToExtendedPath(const wchar_t* path, wchar_t* out_buf, size_t out_cap);
 HANDLE Ksh_CreateFile(const wchar_t* path, DWORD access, DWORD share,
                       SECURITY_ATTRIBUTES* sa, DWORD creation, DWORD flags, HANDLE templateFile);

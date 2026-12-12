@@ -22,10 +22,12 @@ typedef struct EnvEntry {
     bool is_nameref;
     bool is_binary;
     bool is_hex_float;
+    bool dirty;
     wchar_t alignment;
     unsigned int integerBase;
     unsigned int width;
     struct EnvEntry* next;
+    struct EnvEntry* hashNext;
 } EnvEntry;
 
 typedef struct ShellLimit {
@@ -39,6 +41,7 @@ typedef struct ArrayElement {
     wchar_t* key;
     wchar_t* value;
     struct ArrayElement* next;
+    struct ArrayElement* hashNext;
 } ArrayElement;
 
 typedef struct ShellArray {
@@ -46,12 +49,16 @@ typedef struct ShellArray {
     bool associative;
     size_t count;
     ArrayElement* elements;
+    ArrayElement** buckets;
+    size_t bucketCap;
     struct ShellArray* next;
+    struct ShellArray* hashNext;
 } ShellArray;
 
 typedef struct ShellFunction {
     wchar_t* name;
     wchar_t* body;
+    bool isKshStyle;
     struct ShellFunction* next;
 } ShellFunction;
 
@@ -105,9 +112,11 @@ typedef struct BatchVariableChange {
 } BatchVariableChange;
 
 typedef struct ProcessSubstEntry {
-    wchar_t tempPath[MAX_PATH];
-    wchar_t cmd[MAX_LINE_LEN];
+    wchar_t pipePath[128];
+    wchar_t* cmd;
     bool isOutput;
+    HANDLE hPipe;
+    HANDLE hThread;
     struct ProcessSubstEntry* next;
 } ProcessSubstEntry;
 
@@ -167,7 +176,13 @@ typedef struct ShellTrap {
 
 struct IEnvironment {
     EnvEntry* head;
+    EnvEntry** varBuckets;
+    size_t varBucketCap;
+    size_t varCount;
     ShellArray* arrays;
+    ShellArray** arrayBuckets;
+    size_t arrayBucketCap;
+    size_t arrayCount;
     wchar_t* positional[MAX_ARGS];
     int positionalCount;
     int lastStatus;
@@ -178,6 +193,7 @@ struct IEnvironment {
     bool escapeExpansions;
     /* When set, Expand uses here-document rules: quotes are literal, only \$ \` \\ are escapes. */
     bool heredocMode;
+    bool skipWin32EnvSync;
     ProcessSubstEntry* pendingProcSubst;
     struct IShell* shell;
     bool (*Set)(IEnvironment* self, const wchar_t* key, const wchar_t* val);
@@ -248,6 +264,8 @@ struct IShell {
     HANDLE fdTable[KSH_FD_COUNT];
     bool execReplaced;
     bool isSubshell;
+    int subshellDepth;
+    bool currentFunctionIsKshStyle;
     ShellTypeDef* types;
 
     void (*RunREPL)(IShell* self);
@@ -276,6 +294,8 @@ wchar_t* Env_ArrayJoin(const ShellArray* array);
 void Env_ArrayClear(ShellArray* array);
 bool Env_MakeReadonly(IEnvironment* self, const wchar_t* key);
 EnvEntry* Env_FindEntry(IEnvironment* self, const wchar_t* key);
+void Env_HashInsertVar(IEnvironment* self, EnvEntry* node);
+void Env_HashRemoveVar(IEnvironment* self, const EnvEntry* node);
 wchar_t* Env_TransformValue(const EnvEntry* entry, const wchar_t* val);
 
 wchar_t* BuildWin32CommandLine(wchar_t** argv, int argc);
@@ -299,11 +319,23 @@ int ExecuteBuiltinWithRedirections(IShell* shell, CommandAST* cmd, HANDLE hIn, H
 int ExecuteSingleCommand(IShell* shell, CommandAST* cmd, HANDLE hIn, HANDLE hOut);
 bool ApplyFdRedirects(IShell* shell, CommandAST* cmd, bool persistent);
 
+typedef struct KshShebangInfo {
+    bool isShebang;
+    bool isNativeShell;
+    wchar_t interp[MAX_PATH];
+    wchar_t* arg;
+} KshShebangInfo;
+
+bool Ksh_ParseShebangLine(const wchar_t* line, KshShebangInfo* out);
+bool Ksh_InspectFileShebang(const wchar_t* path, KshShebangInfo* out);
+void Ksh_FreeShebangInfo(KshShebangInfo* info);
+
 int Shell_ExecuteLine(IShell* self, const wchar_t* line);
 int Shell_RunScript(IShell* self, const wchar_t* filename);
 void Shell_RunREPL(IShell* self);
 void Shell_Destroy(IShell* self);
 wchar_t* Shell_CaptureCommandOutput(struct IShell* shell, const wchar_t* command);
+bool Shell_StartProcSubstPipe(IShell* shell, const wchar_t* cmdStr, bool isOutput, ProcessSubstEntry* entry);
 void Shell_ProcessProcSubstCleanup(IShell* shell);
 bool Shell_HasFunction(IShell* shell, const wchar_t* name);
 int Shell_InvokeFunction(IShell* shell, CommandAST* cmd);
@@ -318,6 +350,13 @@ bool Shell_AddLocal(IShell* shell, const wchar_t* name, const wchar_t* value);
 bool CasePatternMatch(const wchar_t* pattern, const wchar_t* text);
 void Shell_FireTrap(IShell* shell, const wchar_t* sig);
 void Shell_FreeTraps(void);
+void* Shell_PushSubshellTraps(void);
+void Shell_PopSubshellTraps(void* saved);
+extern ShellTrap* g_traps;
+void Shell_SetTrapAction(const wchar_t* sig, const wchar_t* action);
+bool Shell_ForkSpawn(IShell* parent, const wchar_t* command, bool background,
+    int* outExitCode, DWORD* outPid);
+int Shell_RunForkChild(IShell* shell, const wchar_t* pipeHandleArg);
 void Shell_InstallSignalHandler(void);
 void Shell_DispatchPendingSignals(IShell* shell);
 extern volatile LONG g_interrupted;

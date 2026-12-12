@@ -24,7 +24,9 @@ typedef struct FdRedirect {
 
 typedef struct CommandAST {
     int argc;
-    wchar_t* argv[MAX_ARGS];
+    int arg_cap;
+    wchar_t** argv;
+    bool argv_owned;
     wchar_t* in_redirect;
     wchar_t* out_redirect;
     wchar_t* err_redirect;
@@ -40,6 +42,7 @@ typedef struct CommandAST {
     KshArena* arena;
 } CommandAST;
 
+bool CommandAST_PushArg(CommandAST* cmd, wchar_t* arg);
 void FreeAST(CommandAST* cmd);
 
 #endif /* KSH_AST_H */

@@ -634,6 +634,21 @@ bool GrepRegexMatch(const wchar_t* re, const wchar_t* text, bool ignore_case, bo
     return ok;
 }
 
+bool GrepRegexMatchGroups(const wchar_t* re, const wchar_t* text, RegexMatch* out_match) {
+    RegexProg* prog = NULL;
+    const wchar_t* err = NULL;
+    if (!RegexCompile(re, true, false, &prog, &err)) return false;
+    RegexMatch m;
+    for (int i = 0; i < REGEX_GROUPS; i++) {
+        m.s[i] = REGEX_UNSET_POS;
+        m.e[i] = REGEX_UNSET_POS;
+    }
+    bool ok = RegexSearch(prog, text, wcslen(text), 0, REGEX_LONGEST, &m);
+    if (ok && out_match) *out_match = m;
+    RegexFree(prog);
+    return ok;
+}
+
 bool Builtin_Grep(CommandAST* cmd, int* code) {
     const wchar_t* invoker = cmd->argv[0];
 
